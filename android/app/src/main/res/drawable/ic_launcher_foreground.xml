@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Top ledger bar -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M35.5,36H72.5A3.5,3.5 0 0,1 76,39.5A3.5,3.5 0 0,1 72.5,43H35.5A3.5,3.5 0 0,1 32,39.5A3.5,3.5 0 0,1 35.5,36Z" />
+    <!-- Middle split bar: cobalt accent segment + white bar -->
+    <path
+        android:fillColor="#5B8CFF"
+        android:pathData="M35.5,50.5H39.5A3.5,3.5 0 0,1 43,54A3.5,3.5 0 0,1 39.5,57.5H35.5A3.5,3.5 0 0,1 32,54A3.5,3.5 0 0,1 35.5,50.5Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M50.5,50.5H72.5A3.5,3.5 0 0,1 76,54A3.5,3.5 0 0,1 72.5,57.5H50.5A3.5,3.5 0 0,1 47,54A3.5,3.5 0 0,1 50.5,50.5Z" />
+    <!-- Bottom ledger bar -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M35.5,65H60.5A3.5,3.5 0 0,1 64,68.5A3.5,3.5 0 0,1 60.5,72H35.5A3.5,3.5 0 0,1 32,68.5A3.5,3.5 0 0,1 35.5,65Z" />
+</vector>
