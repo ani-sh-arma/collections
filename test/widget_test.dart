@@ -1,31 +1,105 @@
 import 'package:collections/app/app.dart';
-import 'package:collections/core/repositories/preferences_repository.dart';
+import 'package:collections/core/database/database.dart';
+import 'package:collections/core/database/drift_device_identity_provider.dart';
+import 'package:collections/core/di/service_locator.dart';
+import 'package:collections/core/repositories/drift/drift_budget_repository.dart';
+import 'package:collections/core/repositories/drift/drift_category_repository.dart';
+import 'package:collections/core/repositories/drift/drift_person_repository.dart';
+import 'package:collections/core/repositories/drift/drift_plan_repository.dart';
+import 'package:collections/core/repositories/drift/drift_settlement_repository.dart';
+import 'package:collections/core/repositories/drift/drift_sheet_repository.dart';
+import 'package:collections/core/repositories/drift/drift_space_repository.dart';
+import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
+import 'package:collections/core/repositories/drift_event_repository.dart';
+import 'package:collections/core/repositories/event_repository.dart';
+import 'package:collections/core/repositories/repositories.dart';
+import 'package:collections/core/sync/sync.dart';
+import 'package:collections/features/common/space_summary_tile.dart';
 import 'package:collections/features/shell/tab_placeholders.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-void main() {
-  testWidgets(
-    'CollectionsApp boots into AppShell with three tabs and Collections title',
-    (WidgetTester tester) async {
-      final prefs = InMemoryPreferencesRepository();
+import 'helpers/sqlite_test_helper.dart';
 
+void main() {
+  ensureTestSqliteLoaded();
+
+  late AppDatabase db;
+  late InMemoryPreferencesRepository prefs;
+
+  setUp(() async {
+    await sl.reset();
+
+    db = AppDatabase(NativeDatabase.memory());
+    prefs = InMemoryPreferencesRepository(themeMode: ThemeMode.system);
+    final deviceId = DriftDeviceIdentityProvider(db);
+    const outbox = NoOpSyncOutboxWriter();
+
+    sl.registerSingleton<PreferencesRepository>(prefs);
+    sl.registerSingleton<AppDatabase>(db);
+    sl.registerSingleton<DeviceIdentityProvider>(deviceId);
+    sl.registerSingleton<SyncOutboxWriter>(outbox);
+    sl.registerSingleton<SpaceRepository>(
+      DriftSpaceRepository(db, outbox, deviceId),
+    );
+    sl.registerSingleton<PersonRepository>(
+      DriftPersonRepository(db, outbox, deviceId),
+    );
+    sl.registerSingleton<CategoryRepository>(
+      DriftCategoryRepository(db, outbox, deviceId),
+    );
+    sl.registerSingleton<TransactionRepository>(
+      DriftTransactionRepository(db, outbox, deviceId),
+    );
+    sl.registerSingleton<SettlementRepository>(
+      DriftSettlementRepository(db, outbox, deviceId),
+    );
+    sl.registerSingleton<PlanRepository>(
+      DriftPlanRepository(db, outbox, deviceId),
+    );
+    sl.registerSingleton<BudgetRepository>(
+      DriftBudgetRepository(db, outbox, deviceId),
+    );
+    sl.registerSingleton<SheetRepository>(
+      DriftSheetRepository(db, outbox, deviceId),
+    );
+    sl.registerSingleton<EventRepository>(
+      DriftEventRepository(db, outbox: outbox, deviceId: deviceId),
+    );
+  });
+
+  tearDown(() async {
+    await db.close();
+    await sl.reset();
+  });
+
+  Future<void> drainAndDispose(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 10));
+  }
+
+  testWidgets(
+    'CollectionsApp boots into AppShell with Overview and seeded Personal space',
+    (WidgetTester tester) async {
       await tester.pumpWidget(CollectionsApp(preferencesRepository: prefs));
       await tester.pumpAndSettle();
 
       expect(find.text('Collections'), findsOneWidget);
+      expect(find.text('This month'), findsOneWidget);
+      expect(find.text('Personal'), findsOneWidget);
       expect(find.text('Overview'), findsOneWidget);
       expect(find.text('Spaces'), findsOneWidget);
       expect(find.text('People'), findsOneWidget);
       expect(find.byType(NavigationBar), findsOneWidget);
+
+      await drainAndDispose(tester);
     },
   );
 
-  testWidgets('Switching tabs shows Spaces action and People placeholder', (
+  testWidgets('Switching tabs shows live Spaces and People views', (
     WidgetTester tester,
   ) async {
-    final prefs = InMemoryPreferencesRepository();
-
     await tester.pumpWidget(CollectionsApp(preferencesRepository: prefs));
     await tester.pumpAndSettle();
 
@@ -33,20 +107,28 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Spaces'), findsNWidgets(2));
-    expect(find.text('Open existing collections'), findsOneWidget);
+    expect(find.text('Search spaces'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SpaceSummaryTile),
+        matching: find.text('Personal'),
+      ),
+      findsOneWidget,
+    );
 
     await tester.tap(find.text('People'));
     await tester.pumpAndSettle();
 
     expect(find.text('People'), findsNWidgets(2));
-    expect(find.text('People is on the way'), findsOneWidget);
+    expect(find.text('No people yet'), findsOneWidget);
+    expect(find.text('Add person'), findsOneWidget);
+
+    await drainAndDispose(tester);
   });
 
   testWidgets(
     'Settings switches theme mode to dark and persists preference',
     (WidgetTester tester) async {
-      final prefs = InMemoryPreferencesRepository(themeMode: ThemeMode.system);
-
       await tester.pumpWidget(CollectionsApp(preferencesRepository: prefs));
       await tester.pumpAndSettle();
 
@@ -62,6 +144,8 @@ void main() {
       expect(prefs.getThemeMode(), ThemeMode.dark);
       final materialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
       expect(materialApp.themeMode, ThemeMode.dark);
+
+      await drainAndDispose(tester);
     },
   );
 
@@ -85,6 +169,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(retried, isTrue);
+
+      await drainAndDispose(tester);
     },
   );
 }

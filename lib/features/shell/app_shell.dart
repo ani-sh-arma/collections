@@ -1,8 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../../app/router.dart';
+import '../../core/di/service_locator.dart';
+import '../../core/repositories/preferences_repository.dart';
 import '../../design/design.dart';
-import 'tab_placeholders.dart';
+import '../overview/overview.dart';
+import '../people/people.dart';
+import '../quick_add/quick_add.dart';
+import '../spaces/spaces.dart';
 
 /// Root 3-tab application shell hosting Overview, Spaces, and People.
 class AppShell extends StatefulWidget {
@@ -27,18 +32,36 @@ class _AppShellState extends State<AppShell> {
     setState(() => _selectedIndex = index);
   }
 
-  void _onQuickAdd() {
+  void _onFabPressed() {
     AppHaptics.light();
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        const SnackBar(content: Text('Quick add opens in the next update.')),
-      );
+    switch (_selectedIndex) {
+      case 0:
+        showQuickAddExpenseSheet(context);
+      case 1:
+        showCreateSpaceSheet(context);
+      case 2:
+        showPersonFormSheet(context);
+    }
   }
+
+  String get _fabTooltip => switch (_selectedIndex) {
+        0 => 'Add expense',
+        1 => 'New space',
+        _ => 'Add person',
+      };
+
+  IconData get _fabIcon => switch (_selectedIndex) {
+        2 => Icons.person_add_alt_1_rounded,
+        _ => Icons.add_rounded,
+      };
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final trimZeroDecimals = sl.isRegistered<PreferencesRepository>()
+        ? sl<PreferencesRepository>().getTrimZeroDecimals()
+        : true;
+    final fabIcon = _fabIcon;
 
     return PopScope(
       canPop: _selectedIndex == 0,
@@ -61,16 +84,26 @@ class _AppShellState extends State<AppShell> {
         ),
         body: IndexedStack(
           index: _selectedIndex,
-          children: const [
-            OverviewPlaceholderTab(),
-            SpacesPlaceholderTab(),
-            PeoplePlaceholderTab(),
+          children: [
+            OverviewTab(
+              onSeeAllSpaces: () => _onDestinationSelected(1),
+              onOpenPeople: () => _onDestinationSelected(2),
+              trimZeroDecimals: trimZeroDecimals,
+            ),
+            SpacesTab(trimZeroDecimals: trimZeroDecimals),
+            const PeopleTab(),
           ],
         ),
         floatingActionButton: FloatingActionButton(
-          onPressed: _onQuickAdd,
-          tooltip: 'Add expense',
-          child: const Icon(Icons.add_rounded),
+          onPressed: _onFabPressed,
+          tooltip: _fabTooltip,
+          child: AnimatedSwitcher(
+            duration: AppMotion.effective(context, AppMotion.fast),
+            child: Icon(
+              fabIcon,
+              key: ValueKey(fabIcon),
+            ),
+          ),
         ),
         bottomNavigationBar: DecoratedBox(
           decoration: BoxDecoration(

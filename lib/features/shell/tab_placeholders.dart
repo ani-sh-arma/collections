@@ -1,72 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
-import '../../app/router.dart';
 import '../../app/theme_cubit.dart';
 import '../../design/design.dart';
-
-/// Placeholder view for the Overview tab.
-class OverviewPlaceholderTab extends StatelessWidget {
-  const OverviewPlaceholderTab({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const EmptyStateView(
-              icon: Icons.home_outlined,
-              title: 'Overview is on the way',
-              message:
-                  'Your unified monthly summary and recent activity will appear here.',
-            ),
-            OutlinedButton.icon(
-              onPressed: () =>
-                  Navigator.of(context).pushNamed(AppRoutes.legacyEvents),
-              icon: const Icon(Icons.folder_open_outlined, size: 18),
-              label: const Text('Open existing collections'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Placeholder view for the Spaces tab.
-class SpacesPlaceholderTab extends StatelessWidget {
-  const SpacesPlaceholderTab({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return EmptyStateView(
-      icon: Icons.layers_outlined,
-      title: 'Spaces are on the way',
-      message:
-          'Organize personal expenses, shared splits, group collections, and plans in one place.',
-      actionLabel: 'Open existing collections',
-      onAction: () => Navigator.of(context).pushNamed(AppRoutes.legacyEvents),
-    );
-  }
-}
-
-/// Placeholder view for the People tab.
-class PeoplePlaceholderTab extends StatelessWidget {
-  const PeoplePlaceholderTab({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return const EmptyStateView(
-      icon: Icons.people_outline_rounded,
-      title: 'People is on the way',
-      message:
-          'Track cross-space balances and 1-on-1 IOUs with the people you share expenses with.',
-    );
-  }
-}
 
 /// Temporary Settings screen with a live, persisted theme mode switcher.
 class SettingsPlaceholderPage extends StatelessWidget {
