@@ -26,7 +26,7 @@ class DriftBudgetRepository implements BudgetRepository {
     final bounds = _monthBoundsLocal(monthKey);
     return _db
         .customSelect(
-          'SELECT 1',
+          'SELECT 1 AS watch_budgets',
           readsFrom: {_db.budgets, _db.transactions},
         )
         .watch()

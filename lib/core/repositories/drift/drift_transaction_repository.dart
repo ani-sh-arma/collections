@@ -22,7 +22,7 @@ class DriftTransactionRepository implements TransactionRepository {
   Stream<List<TransactionWithDetails>> watchSpaceTransactions(String spaceId) {
     return _db
         .customSelect(
-          'SELECT 1',
+          'SELECT 1 AS watch_space_transactions',
           readsFrom: {
             _db.transactions,
             _db.transactionPayments,
@@ -39,7 +39,7 @@ class DriftTransactionRepository implements TransactionRepository {
   }) {
     return _db
         .customSelect(
-          'SELECT 1',
+          'SELECT 1 AS watch_recent_transactions',
           readsFrom: {
             _db.transactions,
             _db.transactionPayments,
