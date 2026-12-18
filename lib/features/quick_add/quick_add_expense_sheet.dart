@@ -29,6 +29,12 @@ Future<bool?> showQuickAddExpenseSheet(
   String? initialSpaceId,
   TransactionWithDetails? existing,
   TransactionType? initialType,
+  String? initialPlanItemId,
+  String? initialPlanItemTitle,
+  String? initialTitle,
+  int? initialAmountMinor,
+  String? initialCategoryId,
+  String? initialNote,
 }) {
   return showModalBottomSheet<bool>(
     context: context,
@@ -40,16 +46,29 @@ Future<bool?> showQuickAddExpenseSheet(
       initialSpaceId: initialSpaceId,
       existing: existing,
       initialType: initialType,
+      initialPlanItemId: initialPlanItemId,
+      initialPlanItemTitle: initialPlanItemTitle,
+      initialTitle: initialTitle,
+      initialAmountMinor: initialAmountMinor,
+      initialCategoryId: initialCategoryId,
+      initialNote: initialNote,
     ),
   );
 }
 
-/// Modal bottom sheet for creating and editing expenses, income, and IOUs with
-/// inline math expressions, multi-payer support, and all 5 split modes.
+/// Modal bottom sheet for creating and editing expenses, income, pool entries,
+/// and IOUs with inline math expressions, multi-payer support, and all 5 split
+/// modes.
 class QuickAddExpenseSheet extends StatefulWidget {
   final String? initialSpaceId;
   final TransactionWithDetails? existing;
   final TransactionType? initialType;
+  final String? initialPlanItemId;
+  final String? initialPlanItemTitle;
+  final String? initialTitle;
+  final int? initialAmountMinor;
+  final String? initialCategoryId;
+  final String? initialNote;
 
   final SpaceRepository? spaceRepository;
   final PersonRepository? personRepository;
@@ -62,6 +81,12 @@ class QuickAddExpenseSheet extends StatefulWidget {
     this.initialSpaceId,
     this.existing,
     this.initialType,
+    this.initialPlanItemId,
+    this.initialPlanItemTitle,
+    this.initialTitle,
+    this.initialAmountMinor,
+    this.initialCategoryId,
+    this.initialNote,
     this.spaceRepository,
     this.personRepository,
     this.categoryRepository,
@@ -91,14 +116,24 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
 
   StreamSubscription<List<Space>>? _spacesSub;
   StreamSubscription<List<Person>>? _membersSub;
+  StreamSubscription<List<Person>>? _peopleSub;
   StreamSubscription<List<Category>>? _categoriesSub;
 
   List<Space> _unlockedSpaces = const [];
+  List<Person> _activeMembers = const [];
   List<Person> _members = const [];
+  final Map<String, Person> _allPeopleById = {};
+  final Set<String> _historicalParticipantIds = <String>{};
+  final Set<String> _historicalOnlyMemberIds = <String>{};
+  bool _didReceiveActiveMembers = false;
+  bool _didReceivePeople = false;
+
   List<Category> _categories = const [];
   Space? _lockedExistingSpace;
   bool _didLoadExistingSpace = false;
   bool _preserveUnsplitOnEdit = false;
+  String? _prefilledAmountCurrencyCode;
+  String? _prefilledAmountText;
 
   String? _selectedSpaceId;
   String? _selectedCategoryId;
@@ -139,6 +174,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
 
   CurrencyInfo get _currencyInfo => CurrencyInfo.of(_currencyCode);
 
+  bool get _isPoolType =>
+      _type == TransactionType.poolIn || _type == TransactionType.poolOut;
+
   bool get _shouldShowTypeToggle {
     if (_isEditing) return false;
     final space = _selectedSpace;
@@ -147,6 +185,16 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
         widget.initialType == TransactionType.expense ||
         widget.initialType == TransactionType.income;
   }
+
+  bool get _shouldShowPoolTypeToggle {
+    if (_isEditing) return false;
+    final space = _selectedSpace;
+    if (space == null || space.kind == SpaceKind.personal) return false;
+    return widget.initialType == TransactionType.poolIn ||
+        widget.initialType == TransactionType.poolOut;
+  }
+
+  bool get _shouldShowPoolPayerPicker => _isPoolType && _members.length > 1;
 
   bool get _shouldShowSplitSection {
     if (_preserveUnsplitOnEdit) return false;
@@ -165,14 +213,22 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
 
   String get _headerTitle {
     if (_isEditing) return 'Edit entry';
-    if (_type == TransactionType.income) return 'Add income';
-    return 'Add expense';
+    return switch (_type) {
+      TransactionType.income => 'Add income',
+      TransactionType.poolIn => 'Add pool fund',
+      TransactionType.poolOut => 'Add pool expense',
+      _ => 'Add expense',
+    };
   }
 
   String get _submitLabel {
     if (_isEditing) return 'Save changes';
-    if (_type == TransactionType.income) return 'Add income';
-    return 'Add expense';
+    return switch (_type) {
+      TransactionType.income => 'Add income',
+      TransactionType.poolIn => 'Add to pool',
+      TransactionType.poolOut => 'Spend from pool',
+      _ => 'Add expense',
+    };
   }
 
   @override
@@ -209,6 +265,12 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
       } else if (widget.existing!.payments.length == 1) {
         _singlePayerId = widget.existing!.payments.first.personId;
       }
+      for (final payment in widget.existing!.payments) {
+        _historicalParticipantIds.add(payment.personId);
+      }
+      for (final split in widget.existing!.splits) {
+        _historicalParticipantIds.add(split.personId);
+      }
     } else {
       _type = widget.initialType ?? TransactionType.expense;
       _paymentMethod = PaymentMethod.upi;
@@ -216,7 +278,23 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
       _selectedSpaceId = widget.initialSpaceId ??
           _prefsRepo.getLastUsedSpaceId() ??
           defaultPersonalSpaceId;
+      _selectedCategoryId = widget.initialCategoryId;
       _splitMode = SplitMode.equal;
+      if (widget.initialTitle != null && widget.initialTitle!.isNotEmpty) {
+        _titleController.text = widget.initialTitle!;
+      }
+      final note = widget.initialNote ?? '';
+      _noteController.text = note;
+      _showNoteField = note.isNotEmpty;
+      final initialMinor = widget.initialAmountMinor;
+      if (initialMinor != null && initialMinor > 0) {
+        final code = _prefsRepo.getDefaultCurrencyCode();
+        final info = CurrencyInfo.of(code);
+        final formatted = _formatMajorInput(initialMinor, info.decimalDigits);
+        _amountController.text = formatted;
+        _prefilledAmountCurrencyCode = code;
+        _prefilledAmountText = formatted;
+      }
     }
 
     _amountController.addListener(_handleFieldChanged);
@@ -229,6 +307,12 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
 
     if (existingTx != null) {
       _loadExistingSpaceFallback(existingTx.spaceId);
+      if (_historicalParticipantIds.isNotEmpty) {
+        _peopleSub = _personRepo.watchPeople().listen(
+          _onPeopleUpdated,
+          onError: _onStreamError,
+        );
+      }
     }
 
     _subscribeCategories();
@@ -269,6 +353,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
   void dispose() {
     _spacesSub?.cancel();
     _membersSub?.cancel();
+    _peopleSub?.cancel();
     _categoriesSub?.cancel();
     _amountController.removeListener(_handleFieldChanged);
     _titleController.removeListener(_handleFieldChanged);
@@ -320,6 +405,38 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
     }
 
     final changedSpace = nextSpaceId != _selectedSpaceId;
+    Space? resolvedSpace;
+    if (nextSpaceId != null) {
+      for (final space in unlocked) {
+        if (space.id == nextSpaceId) {
+          resolvedSpace = space;
+          break;
+        }
+      }
+      if (resolvedSpace == null && _lockedExistingSpace?.id == nextSpaceId) {
+        resolvedSpace = _lockedExistingSpace;
+      }
+    } else if (unlocked.isNotEmpty) {
+      resolvedSpace = unlocked.first;
+    }
+
+    if (!_isEditing &&
+        resolvedSpace != null &&
+        _prefilledAmountCurrencyCode != null &&
+        widget.initialAmountMinor != null &&
+        widget.initialAmountMinor! > 0 &&
+        resolvedSpace.currencyCode != _prefilledAmountCurrencyCode &&
+        _amountController.text == _prefilledAmountText) {
+      final info = CurrencyInfo.of(resolvedSpace.currencyCode);
+      final formatted = _formatMajorInput(
+        widget.initialAmountMinor!,
+        info.decimalDigits,
+      );
+      _prefilledAmountCurrencyCode = resolvedSpace.currencyCode;
+      _prefilledAmountText = formatted;
+      _amountController.text = formatted;
+    }
+
     setState(() {
       _unlockedSpaces = unlocked;
       _selectedSpaceId = nextSpaceId;
@@ -327,6 +444,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
 
     if (changedSpace && nextSpaceId != null) {
       _didSeedInitialMembers = false;
+      _didReceiveActiveMembers = false;
       _subscribeMembers(nextSpaceId);
     }
   }
@@ -334,12 +452,82 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
   void _subscribeMembers(String spaceId) {
     _membersSub?.cancel();
     _membersSub = _spaceRepo.watchSpaceMembers(spaceId).listen(
-      _onMembersUpdated,
+      (members) {
+        if (!mounted) return;
+        _activeMembers = members;
+        _didReceiveActiveMembers = true;
+        _recomputeMergedMembers();
+      },
       onError: _onStreamError,
     );
   }
 
-  void _onMembersUpdated(List<Person> members) {
+  void _onPeopleUpdated(List<Person> people) {
+    if (!mounted) return;
+    _allPeopleById
+      ..clear()
+      ..addEntries(people.map((p) => MapEntry(p.id, p)));
+    _didReceivePeople = true;
+    _recomputeMergedMembers();
+  }
+
+  void _recomputeMergedMembers() {
+    if (!mounted) return;
+    final includeHistorical = _isEditing &&
+        _selectedSpaceId == widget.existing!.transaction.spaceId &&
+        _historicalParticipantIds.isNotEmpty;
+
+    final activeIds = _activeMembers.map((m) => m.id).toSet();
+    final hasMissingHistorical = includeHistorical &&
+        _historicalParticipantIds.any((id) => !activeIds.contains(id));
+
+    // Wait for watchPeople() before restoring an edited transaction that has
+    // participants missing from space_members so we don't drop them early.
+    final canRestore =
+        _didReceiveActiveMembers && (!hasMissingHistorical || _didReceivePeople);
+
+    final merged = List<Person>.of(_activeMembers);
+    final historicalOnlyIds = <String>{};
+
+    if (includeHistorical) {
+      final historicalMembers = <Person>[];
+      for (final id in _historicalParticipantIds) {
+        if (activeIds.contains(id)) continue;
+        final known = _allPeopleById[id];
+        if (known != null) {
+          historicalMembers.add(known);
+          historicalOnlyIds.add(id);
+        } else if (_didReceivePeople) {
+          historicalMembers.add(
+            Person(
+              id: id,
+              name: 'Former member',
+              isSelf: id == selfPersonId,
+              sync: SyncMetadata.initial(
+                nowMs: widget.existing!.transaction.occurredAtMs,
+              ),
+            ),
+          );
+          historicalOnlyIds.add(id);
+        }
+      }
+      historicalMembers.sort((a, b) {
+        final byName = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        return byName != 0 ? byName : a.id.compareTo(b.id);
+      });
+      merged.addAll(historicalMembers);
+    }
+
+    _historicalOnlyMemberIds
+      ..clear()
+      ..addAll(historicalOnlyIds);
+    _onMembersUpdated(merged, allowRestoreExisting: canRestore);
+  }
+
+  void _onMembersUpdated(
+    List<Person> members, {
+    required bool allowRestoreExisting,
+  }) {
     if (!mounted) return;
     final memberIds = members.map((m) => m.id).toSet();
 
@@ -374,11 +562,14 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
 
     _includedMemberIds.removeWhere((id) => !memberIds.contains(id));
 
-    if (_isEditing && !_didRestoreExistingSplit && members.isNotEmpty) {
+    if (_isEditing &&
+        !_didRestoreExistingSplit &&
+        allowRestoreExisting &&
+        members.isNotEmpty) {
       _restoreExistingSplitAndPayments(members);
       _didRestoreExistingSplit = true;
       _didSeedInitialMembers = true;
-    } else if (!_didSeedInitialMembers && members.isNotEmpty) {
+    } else if (!_isEditing && !_didSeedInitialMembers && members.isNotEmpty) {
       _includedMemberIds
         ..clear()
         ..addAll(memberIds);
@@ -776,12 +967,31 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
     setState(() {
       _selectedSpaceId = space.id;
       _didSeedInitialMembers = false;
+      _didReceiveActiveMembers = false;
       _errorMessage = null;
-      if (space.kind != SpaceKind.personal &&
-          _type == TransactionType.income &&
-          !_isEditing) {
-        _type = TransactionType.expense;
-        _subscribeCategories();
+      if (!_isEditing) {
+        if (_prefilledAmountCurrencyCode != null &&
+            widget.initialAmountMinor != null &&
+            widget.initialAmountMinor! > 0 &&
+            space.currencyCode != _prefilledAmountCurrencyCode &&
+            _amountController.text == _prefilledAmountText) {
+          final info = CurrencyInfo.of(space.currencyCode);
+          final formatted = _formatMajorInput(
+            widget.initialAmountMinor!,
+            info.decimalDigits,
+          );
+          _prefilledAmountCurrencyCode = space.currencyCode;
+          _prefilledAmountText = formatted;
+          _amountController.text = formatted;
+        }
+        if (space.kind != SpaceKind.personal &&
+            _type == TransactionType.income) {
+          _type = TransactionType.expense;
+          _subscribeCategories();
+        } else if (space.kind == SpaceKind.personal && _isPoolType) {
+          _type = TransactionType.expense;
+          _subscribeCategories();
+        }
       }
     });
     _subscribeMembers(space.id);
@@ -924,7 +1134,10 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                   AppSpacing.lg,
                   AppSpacing.md,
                 ),
-                child: Text('Paid by', style: textTheme.titleLarge),
+                child: Text(
+                  _type == TransactionType.poolIn ? 'Contributed by' : 'Paid by',
+                  style: textTheme.titleLarge,
+                ),
               ),
               Flexible(
                 child: ListView.separated(
@@ -1060,7 +1273,8 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
         paymentMethod: _paymentMethod,
         splitMode: effectiveMode,
         categoryId: _selectedCategoryId,
-        planItemId: existing?.transaction.planItemId,
+        planItemId:
+            existing?.transaction.planItemId ?? widget.initialPlanItemId,
         occurredAtMs: _occurredAtMs,
         sync: existing?.transaction.sync ?? SyncMetadata.initial(nowMs: now),
       );
@@ -1074,19 +1288,34 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
           s.personId: s,
       };
 
-      final payments = effectiveMode == SplitMode.none
-          ? const <TransactionPayment>[]
-          : [
-              for (final entry in paymentState.payments.entries)
-                TransactionPayment(
-                  id: existingPaymentsByPerson[entry.key]?.id ?? _uuid.v4(),
-                  transactionId: txId,
-                  personId: entry.key,
-                  amountMinor: entry.value,
-                  sync: existingPaymentsByPerson[entry.key]?.sync ??
-                      SyncMetadata.initial(nowMs: now),
-                ),
-            ];
+      final List<TransactionPayment> payments;
+      if (_isPoolType) {
+        final payerId = _singlePayerId ?? selfPersonId;
+        payments = [
+          TransactionPayment(
+            id: existingPaymentsByPerson[payerId]?.id ?? _uuid.v4(),
+            transactionId: txId,
+            personId: payerId,
+            amountMinor: totalMinor,
+            sync: existingPaymentsByPerson[payerId]?.sync ??
+                SyncMetadata.initial(nowMs: now),
+          ),
+        ];
+      } else if (effectiveMode == SplitMode.none) {
+        payments = const <TransactionPayment>[];
+      } else {
+        payments = [
+          for (final entry in paymentState.payments.entries)
+            TransactionPayment(
+              id: existingPaymentsByPerson[entry.key]?.id ?? _uuid.v4(),
+              transactionId: txId,
+              personId: entry.key,
+              amountMinor: entry.value,
+              sync: existingPaymentsByPerson[entry.key]?.sync ??
+                  SyncMetadata.initial(nowMs: now),
+            ),
+        ];
+      }
 
       final splits = effectiveMode == SplitMode.none
           ? const <TransactionSplit>[]
@@ -1250,6 +1479,66 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                         onChanged: _onTypeChanged,
                       ),
                       const SizedBox(height: AppSpacing.md),
+                    ] else if (_shouldShowPoolTypeToggle) ...[
+                      SlidingSegmentedControl<TransactionType>(
+                        options: const [
+                          SegmentOption(
+                            value: TransactionType.expense,
+                            label: 'Expense',
+                          ),
+                          SegmentOption(
+                            value: TransactionType.poolIn,
+                            label: 'Pool in',
+                          ),
+                          SegmentOption(
+                            value: TransactionType.poolOut,
+                            label: 'Pool out',
+                          ),
+                        ],
+                        selected: switch (_type) {
+                          TransactionType.poolIn => TransactionType.poolIn,
+                          TransactionType.poolOut => TransactionType.poolOut,
+                          _ => TransactionType.expense,
+                        },
+                        onChanged: _onTypeChanged,
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                    ] else if (_isPoolType) ...[
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.md,
+                            vertical: AppSpacing.xs,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _type == TransactionType.poolIn
+                                ? palette.inflowSubtle
+                                : palette.surfaceRaised,
+                            borderRadius: AppRadii.pillBorder,
+                            border: Border.all(color: palette.hairline),
+                          ),
+                          child: Text(
+                            _type == TransactionType.poolIn
+                                ? 'Pool fund'
+                                : 'Pool expense',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: _type == TransactionType.poolIn
+                                  ? palette.inflow
+                                  : palette.inkSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                    ],
+                    if (widget.initialPlanItemTitle != null &&
+                        widget.initialPlanItemTitle!.trim().isNotEmpty) ...[
+                      _buildPlanLinkBadge(
+                        context,
+                        widget.initialPlanItemTitle!.trim(),
+                      ),
+                      const SizedBox(height: AppSpacing.md),
                     ],
                     _buildMetadataChips(context),
                     const SizedBox(height: AppSpacing.lg),
@@ -1318,6 +1607,10 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                           ),
                       ],
                     ),
+                    if (_shouldShowPoolPayerPicker) ...[
+                      const SizedBox(height: AppSpacing.lg),
+                      _buildPoolPayerRow(context),
+                    ],
                     if (_shouldShowSplitSection) ...[
                       const SizedBox(height: AppSpacing.xl),
                       const Divider(height: 1),
@@ -1498,6 +1791,85 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
           switchInCurve: AppMotion.easeOut,
           switchOutCurve: AppMotion.easeOut,
           child: previewChild,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPlanLinkBadge(BuildContext context, String planItemTitle) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        key: const Key('quick_add_plan_link_badge'),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: AppSpacing.xs + 1,
+        ),
+        decoration: BoxDecoration(
+          color: palette.plannedSubtle,
+          borderRadius: AppRadii.pillBorder,
+          border: Border.all(
+            color: palette.planned.withValues(alpha: 0.3),
+            width: 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.link_rounded,
+              size: 14,
+              color: palette.planned,
+            ),
+            const SizedBox(width: AppSpacing.xs + 2),
+            Flexible(
+              child: Text(
+                'Linked to plan: $planItemTitle',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: palette.inkPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPoolPayerRow(BuildContext context) {
+    Person? singlePayer;
+    for (final m in _members) {
+      if (m.id == _singlePayerId) {
+        singlePayer = m;
+        break;
+      }
+    }
+    singlePayer ??= _members.isNotEmpty ? _members.first : null;
+    if (singlePayer == null) return const SizedBox.shrink();
+
+    final label =
+        _type == TransactionType.poolIn ? 'Contributed by' : 'Paid by';
+    return Row(
+      children: [
+        Text(label, style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(width: AppSpacing.sm),
+        Flexible(
+          child: _PickerChip(
+            key: const Key('quick_add_pool_payer_chip'),
+            icon: PersonAvatar(
+              name: singlePayer.name,
+              colorKey: singlePayer.avatarColorKey,
+              isSelf: singlePayer.isSelf,
+              size: 20,
+            ),
+            label: singlePayer.isSelf ? 'You' : singlePayer.name,
+            showChevron: _members.length > 1,
+            onTap: _members.length > 1 ? _openSinglePayerPicker : null,
+          ),
         ),
       ],
     );
@@ -1817,13 +2189,29 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
           ),
           const SizedBox(width: AppSpacing.md),
           Expanded(
-            child: Text(
-              member.isSelf ? 'You' : member.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w500,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  member.isSelf ? 'You' : member.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                if (_historicalOnlyMemberIds.contains(member.id) &&
+                    member.name != 'Former member')
+                  Text(
+                    'Former member',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: palette.inkMuted,
+                    ),
+                  ),
+              ],
             ),
           ),
           const SizedBox(width: AppSpacing.sm),

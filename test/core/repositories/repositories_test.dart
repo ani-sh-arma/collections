@@ -945,6 +945,77 @@ void main() {
       expect(byId['b_total_food']!.spentMinor, 27000);
       expect(byId['b_total_all']!.spentMinor, 47000);
     });
+
+    test('watchBudgets uses local calendar month boundaries', () async {
+      await budgetRepo.saveBudget(
+        Budget(
+          id: 'b_dec_local',
+          spaceId: defaultPersonalSpaceId,
+          categoryId: null,
+          limitMinor: 50000,
+          period: BudgetPeriod.monthly,
+          monthKey: '2026-12',
+          sync: dummySync,
+        ),
+      );
+      await budgetRepo.saveBudget(
+        Budget(
+          id: 'b_nov_local',
+          spaceId: defaultPersonalSpaceId,
+          categoryId: null,
+          limitMinor: 50000,
+          period: BudgetPeriod.monthly,
+          monthKey: '2026-11',
+          sync: dummySync,
+        ),
+      );
+
+      final decStartPlus1Min = DateTime(2026, 12, 1, 0, 1).millisecondsSinceEpoch;
+      final novEndMinus1Min = DateTime(2026, 11, 30, 23, 59).millisecondsSinceEpoch;
+
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_dec_boundary',
+          spaceId: defaultPersonalSpaceId,
+          title: 'Early Dec Coffee',
+          type: TransactionType.expense,
+          amountMinor: 1200,
+          splitMode: SplitMode.none,
+          categoryId: 'cat_food',
+          occurredAtMs: decStartPlus1Min,
+          sync: dummySync,
+        ),
+      );
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_nov_boundary',
+          spaceId: defaultPersonalSpaceId,
+          title: 'Late Nov Cab',
+          type: TransactionType.expense,
+          amountMinor: 3400,
+          splitMode: SplitMode.none,
+          categoryId: 'cat_travel',
+          occurredAtMs: novEndMinus1Min,
+          sync: dummySync,
+        ),
+      );
+
+      final decBudgets = await budgetRepo
+          .watchBudgets(defaultPersonalSpaceId, monthKey: '2026-12')
+          .first;
+      final novBudgets = await budgetRepo
+          .watchBudgets(defaultPersonalSpaceId, monthKey: '2026-11')
+          .first;
+
+      expect(
+        decBudgets.singleWhere((b) => b.budget.id == 'b_dec_local').spentMinor,
+        1200,
+      );
+      expect(
+        novBudgets.singleWhere((b) => b.budget.id == 'b_nov_local').spentMinor,
+        3400,
+      );
+    });
   });
 
   group('DriftSheetRepository', () {
