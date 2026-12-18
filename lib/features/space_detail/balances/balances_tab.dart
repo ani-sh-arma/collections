@@ -1,0 +1,1187 @@
+import 'dart:async';
+
+import 'package:collections/core/database/seed.dart' as seed show selfPersonId;
+import 'package:collections/core/domain/domain.dart';
+import 'package:collections/core/models/v2_models.dart';
+import 'package:collections/core/repositories/repositories.dart';
+import 'package:collections/core/sync/sync_types.dart';
+import 'package:collections/design/design.dart';
+import 'package:collections/features/common/date_labels.dart';
+import 'package:collections/features/common/enum_labels.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'balance_summary_formatter.dart';
+import 'space_settle_sheet.dart';
+
+/// Displays pool funds, simplified or direct debt transfers, member balances,
+/// and settlement history for a [Space].
+class BalancesTab extends StatefulWidget {
+  final Space space;
+  final Map<String, Person> peopleById;
+  final SettlementRepository settlementRepo;
+  final TransactionRepository transactionRepo;
+  final String selfPersonId;
+  final bool trimZeroDecimals;
+  final Future<void> Function(TransactionType type)? onAddPoolTransaction;
+
+  const BalancesTab({
+    super.key,
+    required this.space,
+    required this.peopleById,
+    required this.settlementRepo,
+    required this.transactionRepo,
+    this.selfPersonId = seed.selfPersonId,
+    this.trimZeroDecimals = true,
+    this.onAddPoolTransaction,
+  });
+
+  @override
+  State<BalancesTab> createState() => _BalancesTabState();
+}
+
+class _BalancesTabState extends State<BalancesTab> {
+  StreamSubscription<List<PersonBalance>>? _balancesSub;
+  StreamSubscription<List<DebtTransfer>>? _simplifiedSub;
+  StreamSubscription<List<DebtTransfer>>? _directSub;
+  StreamSubscription<List<Settlement>>? _settlementsSub;
+  StreamSubscription<List<TransactionWithDetails>>? _txSub;
+
+  List<PersonBalance> _balances = const [];
+  List<DebtTransfer> _simplifiedTransfers = const [];
+  List<DebtTransfer> _directTransfers = const [];
+  List<Settlement> _settlements = const [];
+  int _poolCollectedMinor = 0;
+  int _poolSpentMinor = 0;
+
+  bool _loadedBalances = false;
+  bool _loadedSimplified = false;
+  bool _loadedDirect = false;
+  bool _loadedSettlements = false;
+  bool _loadedTransactions = false;
+  Object? _error;
+
+  bool _simplified = true;
+  final Set<String> _confirmedTransferKeys = <String>{};
+  final Map<String, Timer> _confirmTimers = <String, Timer>{};
+  final Set<String> _dismissedSettlementIds = <String>{};
+
+  bool get _loading =>
+      !_loadedBalances ||
+      !_loadedSimplified ||
+      !_loadedDirect ||
+      !_loadedSettlements ||
+      !_loadedTransactions;
+
+  @override
+  void initState() {
+    super.initState();
+    _subscribe();
+  }
+
+  @override
+  void didUpdateWidget(covariant BalancesTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.space.id != widget.space.id ||
+        oldWidget.settlementRepo != widget.settlementRepo ||
+        oldWidget.transactionRepo != widget.transactionRepo) {
+      _clearConfirmTimers();
+      _confirmedTransferKeys.clear();
+      _dismissedSettlementIds.clear();
+      _loadedBalances = false;
+      _loadedSimplified = false;
+      _loadedDirect = false;
+      _loadedSettlements = false;
+      _loadedTransactions = false;
+      _error = null;
+      _subscribe();
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelSubscriptions();
+    _clearConfirmTimers();
+    super.dispose();
+  }
+
+  void _cancelSubscriptions() {
+    _balancesSub?.cancel();
+    _simplifiedSub?.cancel();
+    _directSub?.cancel();
+    _settlementsSub?.cancel();
+    _txSub?.cancel();
+  }
+
+  void _clearConfirmTimers() {
+    for (final timer in _confirmTimers.values) {
+      timer.cancel();
+    }
+    _confirmTimers.clear();
+  }
+
+  void _subscribe() {
+    _cancelSubscriptions();
+    final spaceId = widget.space.id;
+
+    _balancesSub = widget.settlementRepo.watchSpaceBalances(spaceId).listen(
+      (items) {
+        if (!mounted) return;
+        setState(() {
+          _balances = items;
+          _loadedBalances = true;
+          _error = null;
+        });
+      },
+      onError: _handleStreamError,
+    );
+
+    _simplifiedSub =
+        widget.settlementRepo.watchSimplifiedTransfers(spaceId).listen(
+      (items) {
+        if (!mounted) return;
+        setState(() {
+          _simplifiedTransfers = items;
+          _loadedSimplified = true;
+          _error = null;
+        });
+      },
+      onError: _handleStreamError,
+    );
+
+    _directSub = widget.settlementRepo.watchDirectTransfers(spaceId).listen(
+      (items) {
+        if (!mounted) return;
+        setState(() {
+          _directTransfers = items;
+          _loadedDirect = true;
+          _error = null;
+        });
+      },
+      onError: _handleStreamError,
+    );
+
+    _settlementsSub =
+        widget.settlementRepo.watchSpaceSettlements(spaceId).listen(
+      (items) {
+        if (!mounted) return;
+        final activeIds = {for (final s in items) s.id};
+        setState(() {
+          _settlements = items;
+          _loadedSettlements = true;
+          _error = null;
+          _dismissedSettlementIds.removeWhere((id) => !activeIds.contains(id));
+        });
+      },
+      onError: _handleStreamError,
+    );
+
+    _txSub = widget.transactionRepo.watchSpaceTransactions(spaceId).listen(
+      (items) {
+        if (!mounted) return;
+        var collected = 0;
+        var spent = 0;
+        for (final details in items) {
+          final tx = details.transaction;
+          if (tx.type == TransactionType.poolIn) {
+            collected += tx.amountMinor;
+          } else if (tx.type == TransactionType.poolOut) {
+            spent += tx.amountMinor;
+          }
+        }
+        setState(() {
+          _poolCollectedMinor = collected;
+          _poolSpentMinor = spent;
+          _loadedTransactions = true;
+          _error = null;
+        });
+      },
+      onError: _handleStreamError,
+    );
+  }
+
+  void _handleStreamError(Object error) {
+    if (!mounted) return;
+    setState(() {
+      _error = error;
+    });
+  }
+
+  String _transferKey(DebtTransfer transfer) =>
+      '${transfer.fromPersonId}->${transfer.toPersonId}';
+
+  String _personName(String personId) {
+    final existing = widget.peopleById[personId];
+    if (existing != null) return existing.name;
+    return personId == widget.selfPersonId ? 'You' : 'Member';
+  }
+
+  Person _resolvePerson(String personId) {
+    return widget.peopleById[personId] ??
+        Person(
+          id: personId,
+          name: _personName(personId),
+          isSelf: personId == widget.selfPersonId,
+          sync: SyncMetadata.initial(nowMs: 0),
+        );
+  }
+
+  void _showSnackBar(String message, {SnackBarAction? action}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        action: action,
+      ),
+    );
+  }
+
+  Future<void> _copySummary(List<DebtTransfer> activeTransfers) async {
+    final summary = formatSpaceBalancesSummary(
+      space: widget.space,
+      balances: _balances,
+      transfers: activeTransfers,
+      peopleById: widget.peopleById,
+      simplified: _simplified,
+      poolCollectedMinor: _poolCollectedMinor,
+      poolSpentMinor: _poolSpentMinor,
+      trimZeroDecimals: widget.trimZeroDecimals,
+    );
+    await Clipboard.setData(ClipboardData(text: summary));
+    unawaited(AppHaptics.selection());
+    _showSnackBar('Summary copied');
+  }
+
+  Future<void> _openSettleSheet(DebtTransfer transfer) async {
+    if (widget.space.isLocked) {
+      _showSnackBar('Unlock this space to record settlements.');
+      return;
+    }
+
+    final saved = await showSpaceSettleSheet(
+      context,
+      space: widget.space,
+      fromPerson: _resolvePerson(transfer.fromPersonId),
+      toPerson: _resolvePerson(transfer.toPersonId),
+      suggestedAmountMinor: transfer.amountMinor,
+      settlementRepo: widget.settlementRepo,
+      trimZeroDecimals: widget.trimZeroDecimals,
+    );
+
+    if (saved == null || !mounted) return;
+
+    unawaited(AppHaptics.medium());
+    final key = _transferKey(transfer);
+    final confirmDuration =
+        AppMotion.effective(context, const Duration(milliseconds: 350));
+    if (confirmDuration > Duration.zero) {
+      _confirmTimers[key]?.cancel();
+      setState(() => _confirmedTransferKeys.add(key));
+      _confirmTimers[key] = Timer(confirmDuration, () {
+        _confirmTimers.remove(key);
+        if (!mounted) return;
+        setState(() => _confirmedTransferKeys.remove(key));
+      });
+    }
+
+    _showSnackBar(
+      'Settlement recorded',
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () {
+          unawaited(_undoRecordedSettlement(saved.id));
+        },
+      ),
+    );
+  }
+
+  Future<void> _undoRecordedSettlement(String settlementId) async {
+    try {
+      await widget.settlementRepo.softDeleteSettlement(settlementId);
+    } on SpaceLockedException {
+      _showSnackBar('Unlock this space to undo settlements.');
+    } catch (_) {
+      _showSnackBar('Could not undo settlement.');
+    }
+  }
+
+  Future<void> _handleDismissSettlement(Settlement settlement) async {
+    final id = settlement.id;
+    unawaited(AppHaptics.light());
+    setState(() => _dismissedSettlementIds.add(id));
+
+    try {
+      await widget.settlementRepo.softDeleteSettlement(id);
+      if (!mounted) return;
+      _showSnackBar(
+        'Settlement deleted',
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () {
+            unawaited(_restoreSettlement(id));
+          },
+        ),
+      );
+    } on SpaceLockedException {
+      if (!mounted) return;
+      setState(() => _dismissedSettlementIds.remove(id));
+      _showSnackBar('Unlock this space to edit settlements.');
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _dismissedSettlementIds.remove(id));
+      _showSnackBar('Could not delete settlement.');
+    }
+  }
+
+  Future<void> _restoreSettlement(String settlementId) async {
+    try {
+      await widget.settlementRepo.restoreSettlement(settlementId);
+      if (!mounted) return;
+      setState(() => _dismissedSettlementIds.remove(settlementId));
+    } on SpaceLockedException {
+      _showSnackBar('Unlock this space to restore settlements.');
+    } catch (_) {
+      _showSnackBar('Could not restore settlement.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+
+    if (_error != null) {
+      return ErrorRecoveryView(
+        title: 'Could not load balances',
+        message: 'Try again in a moment.',
+        onRetry: () {
+          setState(() {
+            _loadedBalances = false;
+            _loadedSimplified = false;
+            _loadedDirect = false;
+            _loadedSettlements = false;
+            _loadedTransactions = false;
+            _error = null;
+          });
+          _subscribe();
+        },
+      );
+    }
+
+    if (_loading) {
+      return Center(
+        child: CircularProgressIndicator(
+          strokeWidth: 2.5,
+          color: palette.accent,
+        ),
+      );
+    }
+
+    final hasPool = _poolCollectedMinor > 0 || _poolSpentMinor > 0;
+    final activeTransfers =
+        _simplified ? _simplifiedTransfers : _directTransfers;
+    final visibleSettlements = _settlements
+        .where((s) => !_dismissedSettlementIds.contains(s.id))
+        .toList(growable: false);
+    final isCompletelyEmpty = !hasPool &&
+        activeTransfers.isEmpty &&
+        _balances.isEmpty &&
+        visibleSettlements.isEmpty;
+
+    return CustomScrollView(
+      slivers: [
+        if (hasPool)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.md,
+              AppSpacing.lg,
+              AppSpacing.xs,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: _PoolFundCard(
+                currencyCode: widget.space.currencyCode,
+                collectedMinor: _poolCollectedMinor,
+                spentMinor: _poolSpentMinor,
+                trimZeroDecimals: widget.trimZeroDecimals,
+                showActions: !widget.space.isLocked &&
+                    widget.onAddPoolTransaction != null,
+                onAddToPool: widget.onAddPoolTransaction == null
+                    ? null
+                    : () => unawaited(
+                          widget.onAddPoolTransaction!(TransactionType.poolIn),
+                        ),
+                onSpendFromPool: widget.onAddPoolTransaction == null
+                    ? null
+                    : () => unawaited(
+                          widget.onAddPoolTransaction!(TransactionType.poolOut),
+                        ),
+              ),
+            ),
+          ),
+        if (isCompletelyEmpty)
+          const SliverFillRemaining(
+            hasScrollBody: false,
+            child: EmptyStateView(
+              icon: Icons.account_balance_wallet_outlined,
+              title: 'No balances yet',
+              message: 'Add a split expense to see who owes whom.',
+            ),
+          )
+        else ...[
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.lg,
+              AppSpacing.sm,
+              AppSpacing.sm,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Transfers',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall,
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => unawaited(_copySummary(activeTransfers)),
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('Copy summary'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+            sliver: SliverToBoxAdapter(
+              child: SlidingSegmentedControl<bool>(
+                selected: _simplified,
+                onChanged: (value) {
+                  if (value == _simplified) return;
+                  setState(() => _simplified = value);
+                },
+                options: const [
+                  SegmentOption(value: true, label: 'Simplified'),
+                  SegmentOption(value: false, label: 'Direct'),
+                ],
+              ),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.md,
+              AppSpacing.lg,
+              0,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: AnimatedSwitcher(
+                duration: AppMotion.effective(context, AppMotion.standard),
+                switchInCurve: AppMotion.easeOut,
+                switchOutCurve: AppMotion.easeOut,
+                child: activeTransfers.isEmpty
+                    ? _AllSettledCard(key: const ValueKey('all_settled'))
+                    : _SurfaceCard(
+                        key: ValueKey('transfers_${_simplified ? 's' : 'd'}'),
+                        children: [
+                          for (var i = 0; i < activeTransfers.length; i++) ...[
+                            _TransferRow(
+                              transfer: activeTransfers[i],
+                              fromPerson: _resolvePerson(
+                                activeTransfers[i].fromPersonId,
+                              ),
+                              toPerson: _resolvePerson(
+                                activeTransfers[i].toPersonId,
+                              ),
+                              currencyCode: widget.space.currencyCode,
+                              selfPersonId: widget.selfPersonId,
+                              trimZeroDecimals: widget.trimZeroDecimals,
+                              isLocked: widget.space.isLocked,
+                              isConfirmed: _confirmedTransferKeys.contains(
+                                _transferKey(activeTransfers[i]),
+                              ),
+                              onMarkSettled: () =>
+                                  unawaited(_openSettleSheet(activeTransfers[i])),
+                            ),
+                            if (i < activeTransfers.length - 1)
+                              const Divider(
+                                height: 1,
+                                indent: AppSpacing.lg,
+                                endIndent: AppSpacing.lg,
+                              ),
+                          ],
+                        ],
+                      ),
+              ),
+            ),
+          ),
+          if (_balances.isNotEmpty) ...[
+            const SliverToBoxAdapter(
+              child: LedgerSectionHeader(title: 'Member balances'),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+              sliver: SliverToBoxAdapter(
+                child: _SurfaceCard(
+                  children: [
+                    for (var i = 0; i < _balances.length; i++) ...[
+                      _MemberBalanceRow(
+                        balance: _balances[i],
+                        person: _resolvePerson(_balances[i].personId),
+                        currencyCode: widget.space.currencyCode,
+                        isSelf: _balances[i].personId == widget.selfPersonId,
+                        trimZeroDecimals: widget.trimZeroDecimals,
+                      ),
+                      if (i < _balances.length - 1)
+                        const Divider(
+                          height: 1,
+                          indent: AppSpacing.lg + 40 + AppSpacing.md,
+                          endIndent: AppSpacing.lg,
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (visibleSettlements.isNotEmpty) ...[
+            const SliverToBoxAdapter(
+              child: LedgerSectionHeader(title: 'Settlement history'),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+              sliver: SliverToBoxAdapter(
+                child: _SurfaceCard(
+                  children: [
+                    for (var i = 0; i < visibleSettlements.length; i++) ...[
+                      _buildSettlementRow(visibleSettlements[i], palette),
+                      if (i < visibleSettlements.length - 1)
+                        const Divider(
+                          height: 1,
+                          indent: AppSpacing.lg + 36 + AppSpacing.md,
+                          endIndent: AppSpacing.lg,
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ],
+        const SliverToBoxAdapter(child: SizedBox(height: 96)),
+      ],
+    );
+  }
+
+  Widget _buildSettlementRow(Settlement settlement, AppPalette palette) {
+    final row = _SettlementHistoryRow(
+      settlement: settlement,
+      fromName: _personName(settlement.fromPersonId),
+      toName: _personName(settlement.toPersonId),
+      currencyCode: widget.space.currencyCode,
+      trimZeroDecimals: widget.trimZeroDecimals,
+    );
+
+    if (widget.space.isLocked) {
+      return row;
+    }
+
+    return Dismissible(
+      key: ValueKey('settlement_${settlement.id}'),
+      direction: DismissDirection.endToStart,
+      onDismissed: (_) => unawaited(_handleDismissSettlement(settlement)),
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: AppSpacing.xl),
+        color: palette.outflowSubtle,
+        child: Icon(
+          Icons.delete_outline_rounded,
+          color: palette.outflow,
+        ),
+      ),
+      child: row,
+    );
+  }
+}
+
+class _SurfaceCard extends StatelessWidget {
+  final List<Widget> children;
+
+  const _SurfaceCard({super.key, required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return ClipRRect(
+      borderRadius: AppRadii.mdBorder,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: AppRadii.mdBorder,
+          border: Border.all(color: palette.hairline, width: 1),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
+      ),
+    );
+  }
+}
+
+class _PoolFundCard extends StatelessWidget {
+  final String currencyCode;
+  final int collectedMinor;
+  final int spentMinor;
+  final bool trimZeroDecimals;
+  final bool showActions;
+  final VoidCallback? onAddToPool;
+  final VoidCallback? onSpendFromPool;
+
+  const _PoolFundCard({
+    required this.currencyCode,
+    required this.collectedMinor,
+    required this.spentMinor,
+    required this.trimZeroDecimals,
+    required this.showActions,
+    this.onAddToPool,
+    this.onSpendFromPool,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+    final remainingMinor = collectedMinor - spentMinor;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: AppRadii.mdBorder,
+        border: Border.all(color: palette.hairline, width: 1),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Pool fund', style: theme.textTheme.titleSmall),
+            const SizedBox(height: AppSpacing.md),
+            Row(
+              children: [
+                Expanded(
+                  child: _PoolMetric(
+                    label: 'Collected',
+                    money: Money(collectedMinor, currencyCode),
+                    color: palette.inflow,
+                    trimZeroDecimals: trimZeroDecimals,
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: _PoolMetric(
+                    label: 'Spent from pool',
+                    money: Money(spentMinor, currencyCode),
+                    color: palette.inkPrimary,
+                    trimZeroDecimals: trimZeroDecimals,
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: _PoolMetric(
+                    label: 'Remaining',
+                    money: Money(remainingMinor, currencyCode),
+                    color: remainingMinor >= 0
+                        ? palette.inflow
+                        : palette.outflow,
+                    trimZeroDecimals: trimZeroDecimals,
+                  ),
+                ),
+              ],
+            ),
+            if (showActions) ...[
+              const SizedBox(height: AppSpacing.md),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.sm,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: onAddToPool,
+                    icon: const Icon(Icons.add_rounded, size: 16),
+                    label: const Text('Add to pool'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: onSpendFromPool,
+                    icon: const Icon(Icons.remove_rounded, size: 16),
+                    label: const Text('Spend from pool'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PoolMetric extends StatelessWidget {
+  final String label;
+  final Money money;
+  final Color color;
+  final bool trimZeroDecimals;
+
+  const _PoolMetric({
+    required this.label,
+    required this.money,
+    required this.color,
+    required this.trimZeroDecimals,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: palette.inkSecondary,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: AnimatedAmount(
+            money: money,
+            trimZeroDecimals: trimZeroDecimals,
+            style: AppTypography.amountBody(palette),
+            color: color,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AllSettledCard extends StatelessWidget {
+  const _AllSettledCard({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: AppRadii.mdBorder,
+        border: Border.all(color: palette.hairline, width: 1),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: palette.inflowSubtle,
+                shape: BoxShape.circle,
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.check_rounded,
+                size: 20,
+                color: palette.inflow,
+              ),
+            ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('All settled', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 2),
+                  Text(
+                    'No pending transfers right now.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: palette.inkSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TransferRow extends StatelessWidget {
+  final DebtTransfer transfer;
+  final Person fromPerson;
+  final Person toPerson;
+  final String currencyCode;
+  final String selfPersonId;
+  final bool trimZeroDecimals;
+  final bool isLocked;
+  final bool isConfirmed;
+  final VoidCallback onMarkSettled;
+
+  const _TransferRow({
+    required this.transfer,
+    required this.fromPerson,
+    required this.toPerson,
+    required this.currencyCode,
+    required this.selfPersonId,
+    required this.trimZeroDecimals,
+    required this.isLocked,
+    required this.isConfirmed,
+    required this.onMarkSettled,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.md,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              PersonAvatar(
+                name: fromPerson.name,
+                colorKey: fromPerson.avatarColorKey,
+                isSelf: fromPerson.id == selfPersonId,
+                size: 30,
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+                child: Icon(
+                  Icons.arrow_forward_rounded,
+                  size: 14,
+                  color: palette.inkMuted,
+                ),
+              ),
+              PersonAvatar(
+                name: toPerson.name,
+                colorKey: toPerson.avatarColorKey,
+                isSelf: toPerson.id == selfPersonId,
+                size: 30,
+              ),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Text(
+                  '${fromPerson.name} pays ${toPerson.name}',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w500,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              AnimatedAmount(
+                money: Money(transfer.amountMinor, currencyCode),
+                trimZeroDecimals: trimZeroDecimals,
+                style: AppTypography.amountBody(palette),
+              ),
+            ],
+          ),
+          if (!isLocked) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Align(
+              alignment: Alignment.centerRight,
+              child: AnimatedSwitcher(
+                duration: AppMotion.effective(context, AppMotion.fast),
+                switchInCurve: AppMotion.easeOut,
+                switchOutCurve: AppMotion.easeOut,
+                child: isConfirmed
+                    ? Container(
+                        key: const ValueKey('confirmed'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.md,
+                          vertical: AppSpacing.xs + 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.inflowSubtle,
+                          borderRadius: AppRadii.pillBorder,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.check_circle_rounded,
+                              size: 16,
+                              color: palette.inflow,
+                            ),
+                            const SizedBox(width: AppSpacing.xs),
+                            Text(
+                              'Settled',
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: palette.inflow,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    : TactilePressable(
+                        key: const ValueKey('mark_settled'),
+                        onTap: onMarkSettled,
+                        borderRadius: AppRadii.pillBorder,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.md,
+                            vertical: AppSpacing.xs + 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.accentSubtle,
+                            borderRadius: AppRadii.pillBorder,
+                            border: Border.all(
+                              color: palette.accent.withValues(alpha: 0.35),
+                              width: 1,
+                            ),
+                          ),
+                          child: Text(
+                            'Mark settled',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: palette.accent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _MemberBalanceRow extends StatelessWidget {
+  final PersonBalance balance;
+  final Person person;
+  final String currencyCode;
+  final bool isSelf;
+  final bool trimZeroDecimals;
+
+  const _MemberBalanceRow({
+    required this.balance,
+    required this.person,
+    required this.currencyCode,
+    required this.isSelf,
+    required this.trimZeroDecimals,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+    final net = balance.netMinor;
+    final statusLabel = net > 0
+        ? 'Gets back'
+        : net < 0
+            ? 'Owes'
+            : 'Settled';
+    final amountColor = net > 0
+        ? palette.inflow
+        : net < 0
+            ? palette.outflow
+            : palette.inkSecondary;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.md,
+      ),
+      child: Row(
+        children: [
+          PersonAvatar(
+            name: person.name,
+            colorKey: person.avatarColorKey,
+            isSelf: isSelf,
+            size: 40,
+          ),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        person.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    if (isSelf) ...[
+                      const SizedBox(width: AppSpacing.xs + 2),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.accentSubtle,
+                          borderRadius: AppRadii.smBorder,
+                        ),
+                        child: Text(
+                          'You',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: palette.accent,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  statusLabel,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: palette.inkSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.md),
+          AnimatedAmount(
+            money: Money(net, currencyCode),
+            showSign: true,
+            trimZeroDecimals: trimZeroDecimals,
+            style: AppTypography.amountBody(palette),
+            color: amountColor,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettlementHistoryRow extends StatelessWidget {
+  final Settlement settlement;
+  final String fromName;
+  final String toName;
+  final String currencyCode;
+  final bool trimZeroDecimals;
+
+  const _SettlementHistoryRow({
+    required this.settlement,
+    required this.fromName,
+    required this.toName,
+    required this.currencyCode,
+    required this.trimZeroDecimals,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+    final dateLabel = formatRelativeDay(settlement.settledAtMs);
+    final note = settlement.note?.trim() ?? '';
+    final metadata = note.isEmpty
+        ? '$dateLabel, ${settlement.paymentMethod.label}'
+        : '$dateLabel, ${settlement.paymentMethod.label}, $note';
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.md,
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: palette.inflowSubtle,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.check_rounded,
+              size: 18,
+              color: palette.inflow,
+            ),
+          ),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '$fromName paid $toName',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  metadata,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: palette.inkSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.md),
+          AnimatedAmount(
+            money: Money(settlement.amountMinor, currencyCode),
+            trimZeroDecimals: trimZeroDecimals,
+            style: AppTypography.amountBody(palette),
+          ),
+        ],
+      ),
+    );
+  }
+}
