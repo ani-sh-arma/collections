@@ -1,0 +1,516 @@
+import 'package:collections/core/database/database.dart';
+import 'package:collections/core/database/drift_device_identity_provider.dart';
+import 'package:collections/core/database/drift_sync_outbox_writer.dart';
+import 'package:collections/core/database/seed.dart' show selfPersonId;
+import 'package:collections/core/domain/domain.dart';
+import 'package:collections/core/models/v2_models.dart';
+import 'package:collections/core/repositories/drift/drift_person_repository.dart';
+import 'package:collections/core/repositories/drift/drift_settlement_repository.dart';
+import 'package:collections/core/repositories/drift/drift_space_repository.dart';
+import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
+import 'package:collections/core/sync/sync_types.dart';
+import 'package:collections/design/design.dart';
+import 'package:collections/features/space_detail/balances/balances.dart';
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/sqlite_test_helper.dart';
+
+void main() {
+  ensureTestSqliteLoaded();
+
+  late AppDatabase db;
+  late DriftSpaceRepository spaceRepo;
+  late DriftPersonRepository personRepo;
+  late DriftTransactionRepository txRepo;
+  late DriftSettlementRepository settlementRepo;
+
+  late Space tripSpace;
+  late Person alice;
+  late Person bob;
+  late Person charlie;
+  late Map<String, Person> peopleById;
+
+  const nowMs = 1766100000000;
+
+  setUp(() async {
+    db = AppDatabase(NativeDatabase.memory());
+    final outbox = DriftSyncOutboxWriter(db);
+    final deviceId = DriftDeviceIdentityProvider(db);
+    spaceRepo = DriftSpaceRepository(db, outbox, deviceId);
+    personRepo = DriftPersonRepository(db, outbox, deviceId);
+    txRepo = DriftTransactionRepository(db, outbox, deviceId);
+    settlementRepo = DriftSettlementRepository(db, outbox, deviceId);
+
+    final self = await personRepo.getSelf();
+    final sync = SyncMetadata.initial(nowMs: nowMs);
+
+    alice = await personRepo.createPerson(
+      Person(
+        id: 'person_alice',
+        name: 'Alice',
+        upiId: 'alice@upi',
+        avatarColorKey: 'coral',
+        sync: sync,
+      ),
+    );
+    bob = await personRepo.createPerson(
+      Person(
+        id: 'person_bob',
+        name: 'Bob',
+        upiId: 'bob@okaxis',
+        avatarColorKey: 'jade',
+        sync: sync,
+      ),
+    );
+    charlie = await personRepo.createPerson(
+      Person(
+        id: 'person_charlie',
+        name: 'Charlie',
+        upiId: 'charlie@ybl',
+        avatarColorKey: 'amber',
+        sync: sync,
+      ),
+    );
+
+    tripSpace = await spaceRepo.createSpace(
+      Space(
+        id: 'space_goa_trip',
+        title: 'Goa trip',
+        kind: SpaceKind.split,
+        currencyCode: 'INR',
+        dateMs: nowMs,
+        enabledModules: {SpaceModule.activity, SpaceModule.balances},
+        sync: sync,
+      ),
+      memberPersonIds: [self.id, alice.id, bob.id, charlie.id],
+    );
+
+    peopleById = {
+      self.id: self,
+      alice.id: alice,
+      bob.id: bob,
+      charlie.id: charlie,
+    };
+  });
+
+  tearDown(() async {
+    await db.close();
+  });
+
+  Widget wrap(Widget child) {
+    return MaterialApp(
+      theme: AppTheme.light,
+      home: Scaffold(body: child),
+    );
+  }
+
+  Future<void> pumpUntilFound(
+    WidgetTester tester,
+    Finder finder, {
+    int maxTicks = 40,
+  }) async {
+    for (var i = 0; i < maxTicks; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+      if (finder.evaluate().isNotEmpty) return;
+    }
+  }
+
+  Future<void> disposeWidgetTree(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(Duration.zero);
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+
+  Future<void> addSplitExpense({
+    required String id,
+    required String title,
+    required int amountMinor,
+    required String payerId,
+    required String debtorId,
+  }) async {
+    final sync = SyncMetadata.initial(nowMs: nowMs);
+    await txRepo.saveTransaction(
+      transaction: LedgerTransaction(
+        id: id,
+        spaceId: tripSpace.id,
+        title: title,
+        type: TransactionType.expense,
+        amountMinor: amountMinor,
+        currencyCode: 'INR',
+        paymentMethod: PaymentMethod.upi,
+        splitMode: SplitMode.exact,
+        occurredAtMs: nowMs,
+        sync: sync,
+      ),
+      payments: [
+        TransactionPayment(
+          id: '${id}_pay',
+          transactionId: id,
+          personId: payerId,
+          amountMinor: amountMinor,
+          sync: sync,
+        ),
+      ],
+      splits: [
+        TransactionSplit(
+          id: '${id}_split',
+          transactionId: id,
+          personId: debtorId,
+          shareMinor: amountMinor,
+          inputValue: amountMinor,
+          sync: sync,
+        ),
+      ],
+    );
+  }
+
+  Future<void> addPoolTx({
+    required String id,
+    required String title,
+    required TransactionType type,
+    required int amountMinor,
+  }) async {
+    final sync = SyncMetadata.initial(nowMs: nowMs);
+    await txRepo.saveTransaction(
+      transaction: LedgerTransaction(
+        id: id,
+        spaceId: tripSpace.id,
+        title: title,
+        type: type,
+        amountMinor: amountMinor,
+        currencyCode: 'INR',
+        paymentMethod: PaymentMethod.upi,
+        splitMode: SplitMode.none,
+        occurredAtMs: nowMs,
+        sync: sync,
+      ),
+    );
+  }
+
+  group('formatSpaceBalancesSummary', () {
+    test('includes pool summary, balances, UPI ID, mode wording, and all-settled case', () {
+      final simplifiedSummary = formatSpaceBalancesSummary(
+        space: tripSpace,
+        balances: [
+          PersonBalance(personId: charlie.id, netMinor: 50000),
+          PersonBalance(personId: alice.id, netMinor: -50000),
+          PersonBalance(personId: bob.id, netMinor: 0),
+        ],
+        transfers: [
+          DebtTransfer(
+            fromPersonId: alice.id,
+            toPersonId: charlie.id,
+            amountMinor: 50000,
+          ),
+        ],
+        peopleById: peopleById,
+        simplified: true,
+        poolCollectedMinor: 200000,
+        poolSpentMinor: 75000,
+      );
+
+      expect(simplifiedSummary, contains('Goa trip'));
+      expect(simplifiedSummary, contains('Pool fund'));
+      expect(simplifiedSummary, contains('- Collected: ₹2,000'));
+      expect(simplifiedSummary, contains('- Spent from pool: ₹750'));
+      expect(simplifiedSummary, contains('- Remaining: ₹1,250'));
+      expect(simplifiedSummary, contains('- Charlie: gets back ₹500'));
+      expect(simplifiedSummary, contains('- Alice: owes ₹500'));
+      expect(simplifiedSummary, contains('- Bob: settled'));
+      expect(simplifiedSummary, contains('Suggested transfers (simplified)'));
+      expect(
+        simplifiedSummary,
+        contains('- Alice pays Charlie ₹500 (charlie@ybl)'),
+      );
+
+      final directAllSettled = formatSpaceBalancesSummary(
+        space: tripSpace,
+        balances: const [],
+        transfers: const [],
+        peopleById: peopleById,
+        simplified: false,
+      );
+
+      expect(directAllSettled, contains('Suggested transfers (direct)'));
+      expect(directAllSettled, contains('All settled!'));
+    });
+  });
+
+  group('BalancesTab', () {
+    testWidgets(
+      'toggles between Simplified (1 transfer) and Direct (2 transfers) for A->B->C chain',
+      (tester) async {
+        // Alice owes Bob ₹500; Bob owes Charlie ₹500.
+        await addSplitExpense(
+          id: 'tx_ab',
+          title: 'Cab',
+          amountMinor: 50000,
+          payerId: bob.id,
+          debtorId: alice.id,
+        );
+        await addSplitExpense(
+          id: 'tx_bc',
+          title: 'Dinner',
+          amountMinor: 50000,
+          payerId: charlie.id,
+          debtorId: bob.id,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            BalancesTab(
+              space: tripSpace,
+              peopleById: peopleById,
+              settlementRepo: settlementRepo,
+              transactionRepo: txRepo,
+              selfPersonId: selfPersonId,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Alice pays Charlie'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Alice pays Charlie'), findsOneWidget);
+        expect(find.text('Alice pays Bob'), findsNothing);
+        expect(find.text('Bob pays Charlie'), findsNothing);
+
+        await tester.tap(find.text('Direct'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Alice pays Bob'), findsOneWidget);
+        expect(find.text('Bob pays Charlie'), findsOneWidget);
+        expect(find.text('Alice pays Charlie'), findsNothing);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'records full settlement via Mark settled sheet and Undo SnackBar restores transfer',
+      (tester) async {
+        await addSplitExpense(
+          id: 'tx_full_settle',
+          title: 'Snacks',
+          amountMinor: 50000,
+          payerId: charlie.id,
+          debtorId: alice.id,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            BalancesTab(
+              space: tripSpace,
+              peopleById: peopleById,
+              settlementRepo: settlementRepo,
+              transactionRepo: txRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Alice pays Charlie'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Mark settled'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Record settlement'), findsOneWidget);
+        expect(find.text('UPI: charlie@ybl'), findsOneWidget);
+
+        // Tap the primary button inside the bottom sheet.
+        await tester.ensureVisible(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.text('Mark settled'),
+          ),
+        );
+        await tester.tap(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.text('Mark settled'),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('All settled'));
+        await pumpUntilFound(tester, find.text('Settlement recorded'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('All settled'), findsOneWidget);
+        expect(find.text('Settlement history'), findsOneWidget);
+        expect(find.text('Alice paid Charlie'), findsOneWidget);
+        expect(find.text('Settlement recorded'), findsOneWidget);
+
+        // Undo soft-deletes the settlement and restores the pending transfer.
+        await tester.tap(find.text('Undo'));
+        await pumpUntilFound(tester, find.text('Alice pays Charlie'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Alice pays Charlie'), findsOneWidget);
+        expect(find.text('All settled'), findsNothing);
+        expect(find.text('Settlement history'), findsNothing);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'records partial settlement using expression input and updates remaining transfer',
+      (tester) async {
+        await addSplitExpense(
+          id: 'tx_partial',
+          title: 'Hotel',
+          amountMinor: 50000, // ₹500
+          payerId: bob.id,
+          debtorId: alice.id,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            BalancesTab(
+              space: tripSpace,
+              peopleById: peopleById,
+              settlementRepo: settlementRepo,
+              transactionRepo: txRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Alice pays Bob'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Mark settled'));
+        await tester.pumpAndSettle();
+
+        final amountField = find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.byType(TextField),
+        ).first;
+        await tester.enterText(amountField, '200 + 100');
+        await tester.pump();
+        expect(find.text('= ₹300'), findsOneWidget);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.text('Mark settled'),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Settlement history'));
+        await tester.pumpAndSettle();
+        // Wait for the 350ms confirmation check animation to revert to action button.
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Alice pays Bob'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹200'), findsOneWidget);
+        await tester.ensureVisible(find.text('Alice paid Bob'));
+        await tester.pumpAndSettle();
+        expect(find.text('Alice paid Bob'), findsOneWidget);
+        final amounts = tester
+            .widgetList<AnimatedAmount>(find.byType(AnimatedAmount))
+            .map((a) => '${a.money?.format(showSign: a.showSign)}')
+            .toList();
+        expect(amounts, contains('₹300'), reason: 'Found amounts: $amounts');
+        expect(amounts, contains('₹200'), reason: 'Found amounts: $amounts');
+
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'displays pool fund metrics and triggers pool action callbacks when unlocked',
+      (tester) async {
+        await addPoolTx(
+          id: 'tx_pool_in',
+          title: 'Pool collection',
+          type: TransactionType.poolIn,
+          amountMinor: 200000, // ₹2,000
+        );
+        await addPoolTx(
+          id: 'tx_pool_out',
+          title: 'Boat tickets',
+          type: TransactionType.poolOut,
+          amountMinor: 75000, // ₹750
+        );
+
+        final tappedTypes = <TransactionType>[];
+        await tester.pumpWidget(
+          wrap(
+            BalancesTab(
+              space: tripSpace,
+              peopleById: peopleById,
+              settlementRepo: settlementRepo,
+              transactionRepo: txRepo,
+              onAddPoolTransaction: (type) async {
+                tappedTypes.add(type);
+              },
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Pool fund'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Collected'), findsOneWidget);
+        expect(find.text('Spent from pool'), findsOneWidget);
+        expect(find.text('Remaining'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹2,000'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹750'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹1,250'), findsOneWidget);
+
+        await tester.tap(find.text('Add to pool'));
+        await tester.tap(find.text('Spend from pool'));
+        await tester.pump();
+
+        expect(tappedTypes, [TransactionType.poolIn, TransactionType.poolOut]);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets('hides Mark settled and pool actions when space is locked', (
+      tester,
+    ) async {
+      await addSplitExpense(
+        id: 'tx_locked',
+        title: 'Lunch',
+        amountMinor: 40000,
+        payerId: bob.id,
+        debtorId: alice.id,
+      );
+      await addPoolTx(
+        id: 'tx_locked_pool',
+        title: 'Pool',
+        type: TransactionType.poolIn,
+        amountMinor: 100000,
+      );
+
+      final lockedSpace = tripSpace.copyWith(isLocked: true);
+      await tester.pumpWidget(
+        wrap(
+          BalancesTab(
+            space: lockedSpace,
+            peopleById: peopleById,
+            settlementRepo: settlementRepo,
+            transactionRepo: txRepo,
+            onAddPoolTransaction: (_) async {},
+          ),
+        ),
+      );
+
+      await pumpUntilFound(tester, find.text('Alice pays Bob'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pool fund'), findsOneWidget);
+      expect(find.text('Alice pays Bob'), findsOneWidget);
+      expect(find.text('Mark settled'), findsNothing);
+      expect(find.text('Add to pool'), findsNothing);
+      expect(find.text('Spend from pool'), findsNothing);
+
+      await disposeWidgetTree(tester);
+    });
+  });
+}
