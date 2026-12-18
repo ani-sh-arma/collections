@@ -138,7 +138,10 @@ class _InsightsTabState extends State<InsightsTab> {
 
     for (final details in _transactions) {
       final tx = details.transaction;
-      if (tx.type != TransactionType.expense) continue;
+      if (tx.type != TransactionType.expense &&
+          tx.type != TransactionType.poolOut) {
+        continue;
+      }
 
       final txMonthKey = monthKeyOf(
         DateTime.fromMillisecondsSinceEpoch(tx.occurredAtMs),

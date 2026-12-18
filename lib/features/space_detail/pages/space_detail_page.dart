@@ -138,20 +138,26 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     );
 
     _categoriesSub?.cancel();
-    _categoriesSub = _categoryRepo.watchCategories().listen((categories) {
-      if (!mounted) return;
-      setState(() {
-        _categoriesById = {for (final c in categories) c.id: c};
-      });
-    });
+    _categoriesSub = _categoryRepo.watchCategories().listen(
+      (categories) {
+        if (!mounted) return;
+        setState(() {
+          _categoriesById = {for (final c in categories) c.id: c};
+        });
+      },
+      onError: (_) {},
+    );
 
     _peopleSub?.cancel();
-    _peopleSub = _personRepo.watchPeople().listen((people) {
-      if (!mounted) return;
-      setState(() {
-        _personNames = {for (final p in people) p.id: p.name};
-      });
-    });
+    _peopleSub = _personRepo.watchPeople().listen(
+      (people) {
+        if (!mounted) return;
+        setState(() {
+          _personNames = {for (final p in people) p.id: p.name};
+        });
+      },
+      onError: (_) {},
+    );
   }
 
   List<SpaceModule> _orderedModules(Space? space) {

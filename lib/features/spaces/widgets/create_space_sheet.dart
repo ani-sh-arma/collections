@@ -84,6 +84,7 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
   final Set<String> _selectedMemberIds = {};
 
   bool _saving = false;
+  Space? _createdSpace;
   String? _titleError;
   String? _targetError;
   String? _perMemberError;
@@ -308,10 +309,12 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
         final memberIds = _kind == SpaceKind.personal
             ? const <String>[]
             : _selectedMemberIds.toList();
-        saved = await _spaceRepo.createSpace(
-          space,
-          memberPersonIds: memberIds,
-        );
+        saved = _createdSpace ??
+            await _spaceRepo.createSpace(
+              space,
+              memberPersonIds: memberIds,
+            );
+        _createdSpace = saved;
         if (saved.enabledModules.contains(SpaceModule.sheet)) {
           await _sheetRepo.createDefaultColumnsAndRows(saved.id, rowCount: 5);
         }
