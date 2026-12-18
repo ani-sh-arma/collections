@@ -2,12 +2,30 @@ import 'dart:developer';
 
 import 'package:get_it/get_it.dart';
 
-import '../database/database.dart';
-import '../repositories/event_repository.dart';
-import '../repositories/drift_event_repository.dart';
-import '../../features/events/cubit/events_cubit.dart';
 import '../../features/event_detail/cubit/event_detail_cubit.dart';
+import '../../features/events/cubit/events_cubit.dart';
 import '../../features/import_export/cubit/import_export_cubit.dart';
+import '../database/database.dart';
+import '../database/drift_device_identity_provider.dart';
+import '../repositories/budget_repository.dart';
+import '../repositories/category_repository.dart';
+import '../repositories/drift/drift_budget_repository.dart';
+import '../repositories/drift/drift_category_repository.dart';
+import '../repositories/drift/drift_person_repository.dart';
+import '../repositories/drift/drift_plan_repository.dart';
+import '../repositories/drift/drift_settlement_repository.dart';
+import '../repositories/drift/drift_sheet_repository.dart';
+import '../repositories/drift/drift_space_repository.dart';
+import '../repositories/drift/drift_transaction_repository.dart';
+import '../repositories/drift_event_repository.dart';
+import '../repositories/event_repository.dart';
+import '../repositories/person_repository.dart';
+import '../repositories/plan_repository.dart';
+import '../repositories/settlement_repository.dart';
+import '../repositories/sheet_repository.dart';
+import '../repositories/space_repository.dart';
+import '../repositories/transaction_repository.dart';
+import '../sync/sync.dart';
 
 final GetIt sl = GetIt.instance;
 
@@ -16,12 +34,85 @@ Future<void> setupServiceLocator() async {
     // Database
     sl.registerLazySingleton<AppDatabase>(() => AppDatabase());
 
-    // Repositories
-    sl.registerLazySingleton<EventRepository>(
-      () => DriftEventRepository(sl<AppDatabase>()),
+    // Sync & device identity
+    sl.registerLazySingleton<DeviceIdentityProvider>(
+      () => DriftDeviceIdentityProvider(sl<AppDatabase>()),
+    );
+    sl.registerLazySingleton<SyncOutboxWriter>(
+      () => const NoOpSyncOutboxWriter(),
+    );
+    sl.registerLazySingleton<ConflictResolver>(
+      () => const LastWriteWinsResolver(),
+    );
+    sl.registerLazySingleton<SyncEngine>(() => const NoOpSyncEngine());
+
+    // v2 Repositories
+    sl.registerLazySingleton<SpaceRepository>(
+      () => DriftSpaceRepository(
+        sl<AppDatabase>(),
+        sl<SyncOutboxWriter>(),
+        sl<DeviceIdentityProvider>(),
+      ),
+    );
+    sl.registerLazySingleton<PersonRepository>(
+      () => DriftPersonRepository(
+        sl<AppDatabase>(),
+        sl<SyncOutboxWriter>(),
+        sl<DeviceIdentityProvider>(),
+      ),
+    );
+    sl.registerLazySingleton<CategoryRepository>(
+      () => DriftCategoryRepository(
+        sl<AppDatabase>(),
+        sl<SyncOutboxWriter>(),
+        sl<DeviceIdentityProvider>(),
+      ),
+    );
+    sl.registerLazySingleton<TransactionRepository>(
+      () => DriftTransactionRepository(
+        sl<AppDatabase>(),
+        sl<SyncOutboxWriter>(),
+        sl<DeviceIdentityProvider>(),
+      ),
+    );
+    sl.registerLazySingleton<SettlementRepository>(
+      () => DriftSettlementRepository(
+        sl<AppDatabase>(),
+        sl<SyncOutboxWriter>(),
+        sl<DeviceIdentityProvider>(),
+      ),
+    );
+    sl.registerLazySingleton<PlanRepository>(
+      () => DriftPlanRepository(
+        sl<AppDatabase>(),
+        sl<SyncOutboxWriter>(),
+        sl<DeviceIdentityProvider>(),
+      ),
+    );
+    sl.registerLazySingleton<BudgetRepository>(
+      () => DriftBudgetRepository(
+        sl<AppDatabase>(),
+        sl<SyncOutboxWriter>(),
+        sl<DeviceIdentityProvider>(),
+      ),
+    );
+    sl.registerLazySingleton<SheetRepository>(
+      () => DriftSheetRepository(
+        sl<AppDatabase>(),
+        sl<SyncOutboxWriter>(),
+        sl<DeviceIdentityProvider>(),
+      ),
     );
 
-    // Cubits
+    // Legacy v1 compatibility repository & cubits
+    sl.registerLazySingleton<EventRepository>(
+      () => DriftEventRepository(
+        sl<AppDatabase>(),
+        outbox: sl<SyncOutboxWriter>(),
+        deviceId: sl<DeviceIdentityProvider>(),
+      ),
+    );
+
     sl.registerFactory<EventsCubit>(
       () => EventsCubit(repository: sl<EventRepository>()),
     );
