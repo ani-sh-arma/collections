@@ -176,7 +176,7 @@ class DriftSettlementRepository implements SettlementRepository {
   }) {
     return _db
         .customSelect(
-          'SELECT 1',
+          'SELECT 1 AS watch_cross_space_balances',
           readsFrom: {
             _db.spaces,
             _db.people,
@@ -193,7 +193,7 @@ class DriftSettlementRepository implements SettlementRepository {
   Stream<List<QueryRow>> _watchSpaceLedgerTables() {
     return _db
         .customSelect(
-          'SELECT 1',
+          'SELECT 1 AS watch_space_ledger',
           readsFrom: {
             _db.transactions,
             _db.transactionPayments,

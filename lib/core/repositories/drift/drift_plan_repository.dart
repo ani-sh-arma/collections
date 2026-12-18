@@ -20,7 +20,7 @@ class DriftPlanRepository implements PlanRepository {
   Stream<List<PlanItemWithActual>> watchPlanItems(String spaceId) {
     return _db
         .customSelect(
-          'SELECT 1',
+          'SELECT 1 AS watch_plan_items',
           readsFrom: {_db.planItems, _db.transactions},
         )
         .watch()
