@@ -1,49 +1,37 @@
 import 'dart:io';
-import 'package:collections/features/events/pages/events_page.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:sqlite3_flutter_libs/sqlite3_flutter_libs.dart';
 
-import 'utils/size_utils.dart';
-import 'constants/theme.dart';
-import 'constants/colors.dart';
+import 'app/app.dart';
 import 'core/di/service_locator.dart';
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   if (Platform.isAndroid) {
     await applyWorkaroundToOpenSqlite3OnOldAndroidVersions();
-    SystemChrome.setSystemUIOverlayStyle(
-      const SystemUiOverlayStyle(
-        statusBarColor: AppColors.bgDeep,
-        statusBarBrightness: Brightness.dark,
-        statusBarIconBrightness: Brightness.light,
-        systemNavigationBarColor: AppColors.bgDeep,
-        systemNavigationBarIconBrightness: Brightness.light,
-      ),
-    );
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   }
 
-  await setupServiceLocator();
-  runApp(const MyApp());
+  await _startApp();
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final SizeUtils sizeUtils = SizeUtils();
-    sizeUtils.init(context);
-
-    return MaterialApp(
-      title: 'Collections',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.light,
-      darkTheme: AppTheme.dark,
-      themeMode: ThemeMode.dark,
-      home: const EventsPage(),
+Future<void> _startApp({bool reset = false}) async {
+  try {
+    if (reset) {
+      await resetServiceLocator();
+    } else {
+      await setupServiceLocator();
+    }
+    runApp(const CollectionsApp());
+  } catch (error) {
+    runApp(
+      CollectionsApp(
+        initError: error,
+        onRetryInit: () => _startApp(reset: true),
+      ),
     );
   }
 }

@@ -1,7 +1,9 @@
 import 'dart:developer';
 
 import 'package:get_it/get_it.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../app/theme_cubit.dart';
 import '../../features/event_detail/cubit/event_detail_cubit.dart';
 import '../../features/events/cubit/events_cubit.dart';
 import '../../features/import_export/cubit/import_export_cubit.dart';
@@ -21,7 +23,9 @@ import '../repositories/drift_event_repository.dart';
 import '../repositories/event_repository.dart';
 import '../repositories/person_repository.dart';
 import '../repositories/plan_repository.dart';
+import '../repositories/preferences_repository.dart';
 import '../repositories/settlement_repository.dart';
+import '../repositories/shared_preferences_repository.dart';
 import '../repositories/sheet_repository.dart';
 import '../repositories/space_repository.dart';
 import '../repositories/transaction_repository.dart';
@@ -31,6 +35,17 @@ final GetIt sl = GetIt.instance;
 
 Future<void> setupServiceLocator() async {
   try {
+    // Preferences & app theme
+    if (!sl.isRegistered<PreferencesRepository>()) {
+      final prefs = await SharedPreferences.getInstance();
+      sl.registerLazySingleton<PreferencesRepository>(
+        () => SharedPreferencesRepository(prefs),
+      );
+    }
+    sl.registerFactory<ThemeCubit>(
+      () => ThemeCubit(sl<PreferencesRepository>()),
+    );
+
     // Database
     sl.registerLazySingleton<AppDatabase>(() => AppDatabase());
 

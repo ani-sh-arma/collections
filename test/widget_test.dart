@@ -1,73 +1,90 @@
-import 'package:collections/constants/app_constants.dart';
-import 'package:collections/constants/theme.dart';
-import 'package:collections/core/database/database.dart';
-import 'package:collections/core/database/drift_device_identity_provider.dart';
-import 'package:collections/core/database/drift_sync_outbox_writer.dart';
-import 'package:collections/core/di/service_locator.dart';
-import 'package:collections/core/repositories/drift_event_repository.dart';
-import 'package:collections/core/repositories/event_repository.dart';
-import 'package:collections/core/sync/device_identity_provider.dart';
-import 'package:collections/core/sync/sync_outbox_writer.dart';
-import 'package:collections/features/events/cubit/events_cubit.dart';
-import 'package:collections/features/events/pages/events_page.dart';
-import 'package:collections/features/import_export/cubit/import_export_cubit.dart';
-import 'package:drift/native.dart';
+import 'package:collections/app/app.dart';
+import 'package:collections/core/repositories/preferences_repository.dart';
+import 'package:collections/features/shell/tab_placeholders.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'helpers/sqlite_test_helper.dart';
-
 void main() {
-  ensureTestSqliteLoaded();
+  testWidgets(
+    'CollectionsApp boots into AppShell with three tabs and Collections title',
+    (WidgetTester tester) async {
+      final prefs = InMemoryPreferencesRepository();
 
-  late AppDatabase db;
+      await tester.pumpWidget(CollectionsApp(preferencesRepository: prefs));
+      await tester.pumpAndSettle();
 
-  setUp(() async {
-    await sl.reset();
-    db = AppDatabase(NativeDatabase.memory());
+      expect(find.text('Collections'), findsOneWidget);
+      expect(find.text('Overview'), findsOneWidget);
+      expect(find.text('Spaces'), findsOneWidget);
+      expect(find.text('People'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsOneWidget);
+    },
+  );
 
-    sl.registerLazySingleton<AppDatabase>(() => db);
-    sl.registerLazySingleton<DeviceIdentityProvider>(
-      () => DriftDeviceIdentityProvider(db),
-    );
-    sl.registerLazySingleton<SyncOutboxWriter>(
-      () => DriftSyncOutboxWriter(db),
-    );
-    sl.registerLazySingleton<EventRepository>(
-      () => DriftEventRepository(
-        db,
-        outbox: sl<SyncOutboxWriter>(),
-        deviceId: sl<DeviceIdentityProvider>(),
-      ),
-    );
-    sl.registerFactory<EventsCubit>(
-      () => EventsCubit(repository: sl<EventRepository>()),
-    );
-    sl.registerFactory<ImportExportCubit>(
-      () => ImportExportCubit(repository: sl<EventRepository>()),
-    );
-  });
-
-  tearDown(() async {
-    await sl.reset();
-    await db.close();
-  });
-
-  testWidgets('EventsPage renders empty state when database has no events', (
+  testWidgets('Switching tabs shows Spaces action and People placeholder', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.dark,
-        home: const EventsPage(),
-      ),
-    );
+    final prefs = InMemoryPreferencesRepository();
 
+    await tester.pumpWidget(CollectionsApp(preferencesRepository: prefs));
     await tester.pumpAndSettle();
 
-    expect(find.text(AppConstants.appName), findsOneWidget);
-    expect(find.text('No Events Yet'), findsOneWidget);
-    expect(find.text('Create First Event'), findsOneWidget);
-    expect(find.text('New Event'), findsOneWidget);
+    await tester.tap(find.text('Spaces'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Spaces'), findsNWidgets(2));
+    expect(find.text('Open existing collections'), findsOneWidget);
+
+    await tester.tap(find.text('People'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('People'), findsNWidgets(2));
+    expect(find.text('People is on the way'), findsOneWidget);
   });
+
+  testWidgets(
+    'Settings switches theme mode to dark and persists preference',
+    (WidgetTester tester) async {
+      final prefs = InMemoryPreferencesRepository(themeMode: ThemeMode.system);
+
+      await tester.pumpWidget(CollectionsApp(preferencesRepository: prefs));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SettingsPlaceholderPage), findsOneWidget);
+      expect(find.text('Appearance'), findsOneWidget);
+
+      await tester.tap(find.text('Dark'));
+      await tester.pumpAndSettle();
+
+      expect(prefs.getThemeMode(), ThemeMode.dark);
+      final materialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(materialApp.themeMode, ThemeMode.dark);
+    },
+  );
+
+  testWidgets(
+    'CollectionsApp renders ErrorRecoveryView on initError and invokes retry',
+    (WidgetTester tester) async {
+      var retried = false;
+
+      await tester.pumpWidget(
+        CollectionsApp(
+          initError: Exception('disk full'),
+          onRetryInit: () => retried = true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Could not open storage'), findsOneWidget);
+      expect(find.textContaining('disk full'), findsOneWidget);
+
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+
+      expect(retried, isTrue);
+    },
+  );
 }
