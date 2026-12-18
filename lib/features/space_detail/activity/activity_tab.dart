@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:collections/core/database/seed.dart' as seed show selfPersonId;
 import 'package:collections/core/domain/domain.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
@@ -16,7 +17,9 @@ class ActivityTab extends StatefulWidget {
   final Map<String, Category> categoriesById;
   final Map<String, String> personNames;
   final TransactionRepository transactionRepo;
+  final String selfPersonId;
   final bool trimZeroDecimals;
+  final Future<void> Function(TransactionWithDetails? existing)? onOpenQuickAdd;
 
   const ActivityTab({
     super.key,
@@ -24,7 +27,9 @@ class ActivityTab extends StatefulWidget {
     required this.categoriesById,
     required this.personNames,
     required this.transactionRepo,
+    this.selfPersonId = seed.selfPersonId,
     this.trimZeroDecimals = true,
+    this.onOpenQuickAdd,
   });
 
   @override
@@ -164,7 +169,11 @@ class _ActivityTabState extends State<ActivityTab> {
       _showSnackBar('Unlock this space to edit entries.');
       return;
     }
-    await showQuickAddExpenseSheet(context, existing: details);
+    if (widget.onOpenQuickAdd != null) {
+      await widget.onOpenQuickAdd!(details);
+    } else {
+      await showQuickAddExpenseSheet(context, existing: details);
+    }
   }
 
   Future<void> _handleDismiss(TransactionWithDetails details) async {
@@ -212,7 +221,11 @@ class _ActivityTabState extends State<ActivityTab> {
       _showSnackBar('Unlock this space to add entries.');
       return;
     }
-    await showQuickAddExpenseSheet(context, initialSpaceId: widget.space.id);
+    if (widget.onOpenQuickAdd != null) {
+      await widget.onOpenQuickAdd!(null);
+    } else {
+      await showQuickAddExpenseSheet(context, initialSpaceId: widget.space.id);
+    }
   }
 
   @override
@@ -248,6 +261,10 @@ class _ActivityTabState extends State<ActivityTab> {
 
     var spentMinor = 0;
     var incomeMinor = 0;
+    var poolCollectedMinor = 0;
+    var poolSpentMinor = 0;
+    var yourShareMinor = 0;
+    var youPaidMinor = 0;
     for (final details in visible) {
       final tx = details.transaction;
       if (tx.type == TransactionType.expense ||
@@ -255,6 +272,24 @@ class _ActivityTabState extends State<ActivityTab> {
         spentMinor += tx.amountMinor;
       } else if (tx.type == TransactionType.income) {
         incomeMinor += tx.amountMinor;
+      }
+      if (tx.type == TransactionType.poolIn) {
+        poolCollectedMinor += tx.amountMinor;
+      } else if (tx.type == TransactionType.poolOut) {
+        poolSpentMinor += tx.amountMinor;
+      }
+      if (tx.type == TransactionType.expense ||
+          tx.type == TransactionType.iou) {
+        for (final split in details.splits) {
+          if (split.personId == widget.selfPersonId) {
+            yourShareMinor += split.shareMinor;
+          }
+        }
+        for (final payment in details.payments) {
+          if (payment.personId == widget.selfPersonId) {
+            youPaidMinor += payment.amountMinor;
+          }
+        }
       }
     }
 
@@ -274,6 +309,10 @@ class _ActivityTabState extends State<ActivityTab> {
               space: widget.space,
               spentMinor: spentMinor,
               incomeMinor: incomeMinor,
+              yourShareMinor: yourShareMinor,
+              youPaidMinor: youPaidMinor,
+              poolCollectedMinor: poolCollectedMinor,
+              poolSpentMinor: poolSpentMinor,
               entryCount: visible.length,
               trimZeroDecimals: widget.trimZeroDecimals,
             ),
@@ -410,6 +449,10 @@ class _ActivitySummaryCard extends StatelessWidget {
   final Space space;
   final int spentMinor;
   final int incomeMinor;
+  final int yourShareMinor;
+  final int youPaidMinor;
+  final int poolCollectedMinor;
+  final int poolSpentMinor;
   final int entryCount;
   final bool trimZeroDecimals;
 
@@ -417,6 +460,10 @@ class _ActivitySummaryCard extends StatelessWidget {
     required this.space,
     required this.spentMinor,
     required this.incomeMinor,
+    required this.yourShareMinor,
+    required this.youPaidMinor,
+    required this.poolCollectedMinor,
+    required this.poolSpentMinor,
     required this.entryCount,
     required this.trimZeroDecimals,
   });
@@ -426,6 +473,9 @@ class _ActivitySummaryCard extends StatelessWidget {
     final palette = context.palette;
     final theme = Theme.of(context);
     final isPersonal = space.kind == SpaceKind.personal;
+    final isSplit = space.kind == SpaceKind.split;
+    final hasPool = poolCollectedMinor > 0 || poolSpentMinor > 0;
+    final poolRemainingMinor = poolCollectedMinor - poolSpentMinor;
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -433,81 +483,210 @@ class _ActivitySummaryCard extends StatelessWidget {
         borderRadius: AppRadii.mdBorder,
         border: Border.all(color: palette.hairline, width: 1),
       ),
-      child: IntrinsicHeight(
-        child: Row(
-          children: [
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.lg,
-                  vertical: AppSpacing.md,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      isPersonal ? 'Spent' : 'Total spent',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: palette.inkSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.xs),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: AnimatedAmount(
-                        money: Money(spentMinor, space.currencyCode),
-                        trimZeroDecimals: trimZeroDecimals,
-                        style: AppTypography.amountLarge(palette),
-                        color: palette.inkPrimary,
-                      ),
-                    ),
-                  ],
-                ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isSplit) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg,
+                vertical: AppSpacing.md,
+              ),
+              child: _SummaryMetricCell(
+                label: 'Total spent',
+                money: Money(spentMinor, space.currencyCode),
+                color: palette.inkPrimary,
+                style: AppTypography.amountLarge(palette),
+                trimZeroDecimals: trimZeroDecimals,
               ),
             ),
-            VerticalDivider(width: 1, thickness: 1, color: palette.hairline),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.lg,
-                  vertical: AppSpacing.md,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      isPersonal ? 'Income' : 'Entries',
+            Divider(height: 1, thickness: 1, color: palette.hairline),
+            IntrinsicHeight(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.lg,
+                        vertical: AppSpacing.md,
+                      ),
+                      child: _SummaryMetricCell(
+                        label: 'Your share',
+                        money: Money(yourShareMinor, space.currencyCode),
+                        color: palette.inkPrimary,
+                        style: AppTypography.amountBody(palette),
+                        trimZeroDecimals: trimZeroDecimals,
+                      ),
+                    ),
+                  ),
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: palette.hairline,
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.lg,
+                        vertical: AppSpacing.md,
+                      ),
+                      child: _SummaryMetricCell(
+                        label: 'You paid',
+                        money: Money(youPaidMinor, space.currencyCode),
+                        color: palette.inflow,
+                        style: AppTypography.amountBody(palette),
+                        trimZeroDecimals: trimZeroDecimals,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else
+            IntrinsicHeight(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.lg,
+                        vertical: AppSpacing.md,
+                      ),
+                      child: _SummaryMetricCell(
+                        label: isPersonal ? 'Spent' : 'Total spent',
+                        money: Money(spentMinor, space.currencyCode),
+                        color: palette.inkPrimary,
+                        style: AppTypography.amountLarge(palette),
+                        trimZeroDecimals: trimZeroDecimals,
+                      ),
+                    ),
+                  ),
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: palette.hairline,
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.lg,
+                        vertical: AppSpacing.md,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            isPersonal ? 'Income' : 'Entries',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              color: palette.inkSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.xs),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: isPersonal
+                                ? AnimatedAmount(
+                                    money: Money(
+                                      incomeMinor,
+                                      space.currencyCode,
+                                    ),
+                                    trimZeroDecimals: trimZeroDecimals,
+                                    style: AppTypography.amountLarge(palette),
+                                    color: palette.inflow,
+                                  )
+                                : AnimatedAmount.text(
+                                    '$entryCount',
+                                    style: AppTypography.amountLarge(palette),
+                                    color: palette.inkPrimary,
+                                  ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (hasPool) ...[
+            Divider(height: 1, thickness: 1, color: palette.hairline),
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg,
+                vertical: AppSpacing.sm + 2,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Pool remaining',
                       style: theme.textTheme.labelMedium?.copyWith(
                         color: palette.inkSecondary,
                       ),
                     ),
-                    const SizedBox(height: AppSpacing.xs),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: isPersonal
-                          ? AnimatedAmount(
-                              money: Money(incomeMinor, space.currencyCode),
-                              trimZeroDecimals: trimZeroDecimals,
-                              style: AppTypography.amountLarge(palette),
-                              color: palette.inflow,
-                            )
-                          : AnimatedAmount.text(
-                              '$entryCount',
-                              style: AppTypography.amountLarge(palette),
-                              color: palette.inkPrimary,
-                            ),
-                    ),
-                  ],
-                ),
+                  ),
+                  AnimatedAmount(
+                    money: Money(poolRemainingMinor, space.currencyCode),
+                    trimZeroDecimals: trimZeroDecimals,
+                    style: AppTypography.amountBody(palette),
+                    color: poolRemainingMinor >= 0
+                        ? palette.inflow
+                        : palette.outflow,
+                  ),
+                ],
               ),
             ),
           ],
-        ),
+        ],
       ),
+    );
+  }
+}
+
+class _SummaryMetricCell extends StatelessWidget {
+  final String label;
+  final Money money;
+  final Color color;
+  final TextStyle style;
+  final bool trimZeroDecimals;
+
+  const _SummaryMetricCell({
+    required this.label,
+    required this.money,
+    required this.color,
+    required this.style,
+    required this.trimZeroDecimals,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          label,
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: palette.inkSecondary,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: AnimatedAmount(
+            money: money,
+            trimZeroDecimals: trimZeroDecimals,
+            style: style,
+            color: color,
+          ),
+        ),
+      ],
     );
   }
 }

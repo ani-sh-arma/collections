@@ -7,6 +7,8 @@ import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/drift/drift_budget_repository.dart';
 import 'package:collections/core/repositories/drift/drift_category_repository.dart';
 import 'package:collections/core/repositories/drift/drift_person_repository.dart';
+import 'package:collections/core/repositories/drift/drift_plan_repository.dart';
+import 'package:collections/core/repositories/drift/drift_settlement_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
 import 'package:collections/core/repositories/drift_event_repository.dart';
@@ -27,6 +29,8 @@ void main() {
   late AppDatabase db;
   late DriftSpaceRepository spaceRepo;
   late DriftTransactionRepository txRepo;
+  late DriftSettlementRepository settlementRepo;
+  late DriftPlanRepository planRepo;
   late DriftBudgetRepository budgetRepo;
   late DriftCategoryRepository categoryRepo;
   late DriftPersonRepository personRepo;
@@ -39,6 +43,8 @@ void main() {
     final deviceId = DriftDeviceIdentityProvider(db);
     spaceRepo = DriftSpaceRepository(db, outbox, deviceId);
     txRepo = DriftTransactionRepository(db, outbox, deviceId);
+    settlementRepo = DriftSettlementRepository(db, outbox, deviceId);
+    planRepo = DriftPlanRepository(db, outbox, deviceId);
     budgetRepo = DriftBudgetRepository(db, outbox, deviceId);
     categoryRepo = DriftCategoryRepository(db, outbox, deviceId);
     personRepo = DriftPersonRepository(db, outbox, deviceId);
@@ -69,6 +75,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       if (finder.evaluate().isNotEmpty) return;
     }
+  }
+
+  Future<void> drainAsync(WidgetTester tester, [int ms = 80]) async {
+    await tester.runAsync(
+      () => Future<void>.delayed(Duration(milliseconds: ms)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
   }
 
   Future<void> disposeWidgetTree(WidgetTester tester) async {
@@ -122,6 +135,8 @@ void main() {
               spaceId: defaultPersonalSpaceId,
               spaceRepository: spaceRepo,
               transactionRepository: txRepo,
+              settlementRepository: settlementRepo,
+              planRepository: planRepo,
               budgetRepository: budgetRepo,
               categoryRepository: categoryRepo,
               personRepository: personRepo,
@@ -176,6 +191,297 @@ void main() {
         );
         expect(find.byType(FloatingActionButton), findsOneWidget);
 
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'Split space shows Activity split summary, settles transfers in Balances, and updates reactively',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final sync = SyncMetadata.initial(nowMs: now);
+
+        await personRepo.createPerson(
+          Person(
+            id: 'person_rohan',
+            name: 'Rohan',
+            avatarColorKey: 'emerald',
+            sync: sync,
+          ),
+        );
+        await personRepo.createPerson(
+          Person(
+            id: 'person_priya',
+            name: 'Priya',
+            avatarColorKey: 'amber',
+            sync: sync,
+          ),
+        );
+
+        final splitSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_split_goa',
+            title: 'Goa trip',
+            description: 'Weekend getaway',
+            kind: SpaceKind.split,
+            iconKey: 'flight',
+            colorKey: 'cobalt',
+            dateMs: now,
+            currencyCode: 'INR',
+            enabledModules: SpaceKind.split.defaultModules,
+            sync: sync,
+          ),
+          memberPersonIds: const ['person_rohan', 'person_priya'],
+        );
+
+        await txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_split_dinner',
+            spaceId: splitSpace.id,
+            title: 'Beach dinner',
+            type: TransactionType.expense,
+            amountMinor: 300000, // ₹3,000
+            currencyCode: 'INR',
+            paymentMethod: PaymentMethod.upi,
+            splitMode: SplitMode.equal,
+            categoryId: 'cat_food',
+            occurredAtMs: now,
+            sync: sync,
+          ),
+          payments: [
+            TransactionPayment(
+              id: 'pay_dinner_self',
+              transactionId: 'tx_split_dinner',
+              personId: selfPersonId,
+              amountMinor: 300000,
+              sync: sync,
+            ),
+          ],
+          splits: [
+            TransactionSplit(
+              id: 'split_dinner_self',
+              transactionId: 'tx_split_dinner',
+              personId: selfPersonId,
+              shareMinor: 100000,
+              sync: sync,
+            ),
+            TransactionSplit(
+              id: 'split_dinner_rohan',
+              transactionId: 'tx_split_dinner',
+              personId: 'person_rohan',
+              shareMinor: 100000,
+              sync: sync,
+            ),
+            TransactionSplit(
+              id: 'split_dinner_priya',
+              transactionId: 'tx_split_dinner',
+              personId: 'person_priya',
+              shareMinor: 100000,
+              sync: sync,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            SpaceDetailPage(
+              spaceId: splitSpace.id,
+              spaceRepository: spaceRepo,
+              transactionRepository: txRepo,
+              settlementRepository: settlementRepo,
+              planRepository: planRepo,
+              budgetRepository: budgetRepo,
+              categoryRepository: categoryRepo,
+              personRepository: personRepo,
+              preferencesRepository: prefsRepo,
+              eventRepository: eventRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Goa trip'));
+        await pumpUntilFound(tester, find.text('Beach dinner'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Total spent'), findsOneWidget);
+        expect(find.text('Your share'), findsOneWidget);
+        expect(find.text('You paid'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹1,000'), findsWidgets);
+        expect(find.bySemanticsLabel('₹3,000'), findsWidgets);
+
+        // Switch to Balances tab and verify transfers.
+        await tester.tap(find.text('Balances'));
+        await pumpUntilFound(tester, find.text('Rohan pays You'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Rohan pays You'), findsOneWidget);
+        expect(find.text('Priya pays You'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹1,000'), findsWidgets);
+        expect(find.text('Mark settled'), findsNWidgets(2));
+
+        // Settle the first transfer via SpaceSettleSheet.
+        await tester.tap(find.text('Mark settled').first);
+        await pumpUntilFound(tester, find.text('Record settlement'));
+        await tester.pumpAndSettle();
+
+        final confirmButton = find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.widgetWithText(FilledButton, 'Mark settled'),
+        );
+        await tester.ensureVisible(confirmButton);
+        await tester.tap(confirmButton);
+        await pumpUntilFound(
+          tester,
+          find.text('Settlement recorded'),
+        );
+        for (var i = 0; i < 40; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+          if (find.text('Mark settled').evaluate().length == 1 &&
+              find.text('Settled').evaluate().isEmpty) {
+            break;
+          }
+        }
+        await tester.pumpAndSettle();
+
+        // Only one pending transfer remains and settlement history appears.
+        expect(find.text('Mark settled'), findsOneWidget);
+        expect(
+          find.text('Priya pays You').evaluate().length +
+              find.text('Rohan pays You').evaluate().length,
+          1,
+        );
+        await tester.scrollUntilVisible(
+          find.text('Settlement history'),
+          200,
+          scrollable: find
+              .descendant(
+                of: find.byType(BalancesTab),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        expect(find.text('Settlement history'), findsOneWidget);
+
+        expect(tester.takeException(), isNull);
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'Plan space shows Plan first, creates item, records prefilled expense, and updates Activity',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final sync = SyncMetadata.initial(nowMs: now);
+
+        final planSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_plan_wedding',
+            title: 'Wedding',
+            description: 'Event planning budget',
+            kind: SpaceKind.plan,
+            iconKey: 'celebration',
+            colorKey: 'cobalt',
+            dateMs: now,
+            currencyCode: 'INR',
+            enabledModules: SpaceKind.plan.defaultModules,
+            sync: sync,
+          ),
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            SpaceDetailPage(
+              spaceId: planSpace.id,
+              spaceRepository: spaceRepo,
+              transactionRepository: txRepo,
+              settlementRepository: settlementRepo,
+              planRepository: planRepo,
+              budgetRepository: budgetRepo,
+              categoryRepository: categoryRepo,
+              personRepository: personRepo,
+              preferencesRepository: prefsRepo,
+              eventRepository: eventRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Wedding'));
+        await pumpUntilFound(tester, find.byTooltip('Add plan item'));
+        await tester.pumpAndSettle();
+
+        // Plan tab appears before Activity tab and is initially active.
+        expect(
+          tester.getTopLeft(find.text('Plan')).dx,
+          lessThan(tester.getTopLeft(find.text('Activity')).dx),
+        );
+        expect(find.byTooltip('Add plan item'), findsOneWidget);
+
+        // Add "Venue booking" estimated ₹20,000 via FAB.
+        await tester.tap(find.byTooltip('Add plan item'));
+        await pumpUntilFound(
+          tester,
+          find.byKey(const ValueKey('plan_item_title_field')),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const ValueKey('plan_item_title_field')),
+          'Venue booking',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('plan_item_amount_field')),
+          '20000',
+        );
+        final saveItemButton = find.widgetWithText(FilledButton, 'Save item');
+        await tester.ensureVisible(saveItemButton);
+        await tester.tap(saveItemButton);
+        await tester.pump();
+        await drainAsync(tester);
+        await pumpUntilFound(tester, find.text('Venue booking'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Venue booking'), findsOneWidget);
+        expect(find.text('Record expense'), findsOneWidget);
+
+        // Record expense from the plan item -> opens prefilled QuickAdd.
+        await tester.tap(find.text('Record expense'));
+        await drainAsync(tester);
+        await pumpUntilFound(
+          tester,
+          find.text('Linked to plan: Venue booking'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Linked to plan: Venue booking'), findsOneWidget);
+
+        final submitExpenseButton = find.byKey(
+          const Key('quick_add_save_button'),
+        );
+        await tester.ensureVisible(submitExpenseButton);
+        expect(
+          tester.widget<FilledButton>(submitExpenseButton).onPressed,
+          isNotNull,
+        );
+        await tester.tap(submitExpenseButton);
+        await tester.pump();
+        await drainAsync(tester, 150);
+        await pumpUntilFound(tester, find.text('Mark paid'));
+        await tester.pumpAndSettle();
+
+        // Actual spend updates to ₹20,000 and snackbar offers Mark paid.
+        expect(find.text('Mark paid'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹20,000'), findsWidgets);
+
+        // Switch to Activity tab and verify linked expense appears in ledger.
+        await tester.tap(find.text('Activity'));
+        await drainAsync(tester);
+        await pumpUntilFound(tester, find.text('Venue booking'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Venue booking'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹20,000'), findsWidgets);
+
+        expect(tester.takeException(), isNull);
         await disposeWidgetTree(tester);
       },
     );

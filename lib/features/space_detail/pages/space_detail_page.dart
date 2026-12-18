@@ -13,16 +13,20 @@ import 'package:collections/features/spaces/spaces.dart';
 import 'package:flutter/material.dart';
 
 import '../activity/activity_tab.dart';
+import '../balances/balances.dart';
 import '../budgets/budgets_tab.dart';
 import '../insights/insights_tab.dart';
+import '../plan/plan.dart';
 
-enum _SpaceMenuAction { edit, pin, archive }
+enum _SpaceMenuAction { edit, addToPool, spendFromPool, pin, archive }
 
 /// Unified detail host page that renders a [Space]'s enabled modules.
 class SpaceDetailPage extends StatefulWidget {
   final String spaceId;
   final SpaceRepository? spaceRepository;
   final TransactionRepository? transactionRepository;
+  final SettlementRepository? settlementRepository;
+  final PlanRepository? planRepository;
   final BudgetRepository? budgetRepository;
   final CategoryRepository? categoryRepository;
   final PersonRepository? personRepository;
@@ -34,6 +38,8 @@ class SpaceDetailPage extends StatefulWidget {
     required this.spaceId,
     this.spaceRepository,
     this.transactionRepository,
+    this.settlementRepository,
+    this.planRepository,
     this.budgetRepository,
     this.categoryRepository,
     this.personRepository,
@@ -55,8 +61,19 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     SpaceModule.insights,
   ];
 
+  static const List<SpaceModule> _planModuleOrder = [
+    SpaceModule.plan,
+    SpaceModule.activity,
+    SpaceModule.balances,
+    SpaceModule.sheet,
+    SpaceModule.budgets,
+    SpaceModule.insights,
+  ];
+
   late final SpaceRepository _spaceRepo;
   late final TransactionRepository _transactionRepo;
+  late final SettlementRepository _settlementRepo;
+  late final PlanRepository _planRepo;
   late final BudgetRepository _budgetRepo;
   late final CategoryRepository _categoryRepo;
   late final PersonRepository _personRepo;
@@ -71,12 +88,17 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   StreamSubscription<Space?>? _spaceSub;
   StreamSubscription<List<Category>>? _categoriesSub;
   StreamSubscription<List<Person>>? _peopleSub;
+  StreamSubscription<List<Person>>? _membersSub;
+  StreamSubscription<List<PlanItemWithActual>>? _planSub;
 
   Space? _space;
   bool _loadingSpace = true;
   Object? _spaceError;
   Map<String, Category> _categoriesById = const {};
+  Map<String, Person> _peopleById = const {};
   Map<String, String> _personNames = const {};
+  List<Person> _members = const [];
+  int _nextPlanPosition = 0;
 
   @override
   void initState() {
@@ -84,6 +106,9 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     _spaceRepo = widget.spaceRepository ?? sl<SpaceRepository>();
     _transactionRepo =
         widget.transactionRepository ?? sl<TransactionRepository>();
+    _settlementRepo =
+        widget.settlementRepository ?? sl<SettlementRepository>();
+    _planRepo = widget.planRepository ?? sl<PlanRepository>();
     _budgetRepo = widget.budgetRepository ?? sl<BudgetRepository>();
     _categoryRepo = widget.categoryRepository ?? sl<CategoryRepository>();
     _personRepo = widget.personRepository ?? sl<PersonRepository>();
@@ -99,6 +124,8 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     _spaceSub?.cancel();
     _categoriesSub?.cancel();
     _peopleSub?.cancel();
+    _membersSub?.cancel();
+    _planSub?.cancel();
     _pageController.removeListener(_onPageScroll);
     _pageController.dispose();
     super.dispose();
@@ -153,8 +180,38 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
       (people) {
         if (!mounted) return;
         setState(() {
+          _peopleById = {for (final p in people) p.id: p};
           _personNames = {for (final p in people) p.id: p.name};
         });
+      },
+      onError: (_) {},
+    );
+
+    _membersSub?.cancel();
+    _membersSub = _spaceRepo.watchSpaceMembers(widget.spaceId).listen(
+      (members) {
+        if (!mounted) return;
+        setState(() {
+          _members = members;
+        });
+      },
+      onError: (_) {},
+    );
+
+    _planSub?.cancel();
+    _planSub = _planRepo.watchPlanItems(widget.spaceId).listen(
+      (items) {
+        if (!mounted) return;
+        var nextPosition = 0;
+        for (final entry in items) {
+          final candidate = entry.item.position + 1;
+          if (candidate > nextPosition) {
+            nextPosition = candidate;
+          }
+        }
+        if (nextPosition != _nextPlanPosition) {
+          setState(() => _nextPlanPosition = nextPosition);
+        }
       },
       onError: (_) {},
     );
@@ -165,8 +222,11 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     final enabled = space.enabledModules.isNotEmpty
         ? space.enabledModules
         : space.kind.defaultModules;
+    final order = space.kind == SpaceKind.plan
+        ? _planModuleOrder
+        : _canonicalModuleOrder;
     final ordered = [
-      for (final module in _canonicalModuleOrder)
+      for (final module in order)
         if (enabled.contains(module)) module,
     ];
     return ordered.isEmpty ? const [SpaceModule.activity] : ordered;
@@ -212,6 +272,42 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     }
   }
 
+  Future<bool?> _openQuickAdd({
+    required Space space,
+    TransactionWithDetails? existing,
+    TransactionType? initialType,
+    String? initialPlanItemId,
+    String? initialPlanItemTitle,
+    String? initialTitle,
+    int? initialAmountMinor,
+    String? initialCategoryId,
+    String? initialNote,
+  }) {
+    return showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: false,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => QuickAddExpenseSheet(
+        initialSpaceId: existing == null ? space.id : null,
+        existing: existing,
+        initialType: initialType,
+        initialPlanItemId: initialPlanItemId,
+        initialPlanItemTitle: initialPlanItemTitle,
+        initialTitle: initialTitle,
+        initialAmountMinor: initialAmountMinor,
+        initialCategoryId: initialCategoryId,
+        initialNote: initialNote,
+        spaceRepository: _spaceRepo,
+        personRepository: _personRepo,
+        categoryRepository: _categoryRepo,
+        transactionRepository: _transactionRepo,
+        preferencesRepository: _prefsRepo,
+      ),
+    );
+  }
+
   Future<void> _handleMenuAction(Space space, _SpaceMenuAction action) async {
     switch (action) {
       case _SpaceMenuAction.edit:
@@ -221,6 +317,16 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           spaceRepository: _spaceRepo,
           personRepository: _personRepo,
           preferencesRepository: _prefsRepo,
+        );
+      case _SpaceMenuAction.addToPool:
+        await _openQuickAdd(
+          space: space,
+          initialType: TransactionType.poolIn,
+        );
+      case _SpaceMenuAction.spendFromPool:
+        await _openQuickAdd(
+          space: space,
+          initialType: TransactionType.poolOut,
         );
       case _SpaceMenuAction.pin:
         AppHaptics.selection();
@@ -259,13 +365,11 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
 
   Widget? _buildFab(Space space, SpaceModule activeModule) {
     if (space.isLocked) return null;
+    final trimZeroDecimals = _prefsRepo.getTrimZeroDecimals();
 
     return switch (activeModule) {
-      SpaceModule.activity => FloatingActionButton(
-          onPressed: () => showQuickAddExpenseSheet(
-            context,
-            initialSpaceId: space.id,
-          ),
+      SpaceModule.activity || SpaceModule.balances => FloatingActionButton(
+          onPressed: () => _openQuickAdd(space: space),
           tooltip: 'Add expense',
           child: const Icon(Icons.add_rounded),
         ),
@@ -280,11 +384,20 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           tooltip: 'Add budget',
           child: const Icon(Icons.add_rounded),
         ),
-      SpaceModule.insights ||
-      SpaceModule.balances ||
-      SpaceModule.plan ||
-      SpaceModule.sheet =>
-        null,
+      SpaceModule.plan => FloatingActionButton(
+          onPressed: () => showPlanItemSheet(
+            context,
+            space: space,
+            categories: _categoriesById.values.toList(growable: false),
+            members: _members,
+            planRepo: _planRepo,
+            nextPosition: _nextPlanPosition,
+            trimZeroDecimals: trimZeroDecimals,
+          ),
+          tooltip: 'Add plan item',
+          child: const Icon(Icons.add_rounded),
+        ),
+      SpaceModule.insights || SpaceModule.sheet => null,
     };
   }
 
@@ -300,6 +413,10 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           personNames: _personNames,
           transactionRepo: _transactionRepo,
           trimZeroDecimals: trimZeroDecimals,
+          onOpenQuickAdd: (existing) => _openQuickAdd(
+            space: space,
+            existing: existing,
+          ),
         ),
       SpaceModule.budgets => BudgetsTab(
           space: space,
@@ -317,15 +434,36 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           transactionRepo: _transactionRepo,
           trimZeroDecimals: trimZeroDecimals,
         ),
-      SpaceModule.balances => const EmptyStateView(
-          icon: Icons.balance_rounded,
-          title: 'Balances and smart settlements',
-          message: 'Simplified debt transfers arrive in Phase 4.',
+      SpaceModule.balances => BalancesTab(
+          space: space,
+          peopleById: _peopleById,
+          settlementRepo: _settlementRepo,
+          transactionRepo: _transactionRepo,
+          trimZeroDecimals: trimZeroDecimals,
+          onAddPoolTransaction: (type) async {
+            await _openQuickAdd(space: space, initialType: type);
+          },
         ),
-      SpaceModule.plan => const EmptyStateView(
-          icon: Icons.checklist_rounded,
-          title: 'Shared plan',
-          message: 'Estimate and track planned items in Phase 4.',
+      SpaceModule.plan => PlanTab(
+          space: space,
+          categoriesById: _categoriesById,
+          peopleById: _peopleById,
+          members: _members,
+          planRepo: _planRepo,
+          trimZeroDecimals: trimZeroDecimals,
+          onRecordExpense: (item, {required fromPool}) => _openQuickAdd(
+            space: space,
+            initialType: fromPool
+                ? TransactionType.poolOut
+                : TransactionType.expense,
+            initialPlanItemId: item.id,
+            initialPlanItemTitle: item.title,
+            initialTitle: item.title,
+            initialAmountMinor:
+                item.estimatedMinor > 0 ? item.estimatedMinor : null,
+            initialCategoryId: item.categoryId,
+            initialNote: item.note,
+          ),
         ),
       SpaceModule.sheet => EmptyStateView(
           icon: Icons.table_chart_outlined,
@@ -428,6 +566,16 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                 value: _SpaceMenuAction.edit,
                 child: Text('Edit space'),
               ),
+              if (space.kind != SpaceKind.personal && !space.isLocked) ...[
+                const PopupMenuItem(
+                  value: _SpaceMenuAction.addToPool,
+                  child: Text('Add to pool'),
+                ),
+                const PopupMenuItem(
+                  value: _SpaceMenuAction.spendFromPool,
+                  child: Text('Spend from pool'),
+                ),
+              ],
               PopupMenuItem(
                 value: _SpaceMenuAction.pin,
                 child: Text(space.isPinned ? 'Unpin' : 'Pin'),
