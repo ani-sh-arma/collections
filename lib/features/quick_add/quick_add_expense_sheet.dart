@@ -97,6 +97,8 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
   List<Person> _members = const [];
   List<Category> _categories = const [];
   Space? _lockedExistingSpace;
+  bool _didLoadExistingSpace = false;
+  bool _preserveUnsplitOnEdit = false;
 
   String? _selectedSpaceId;
   String? _selectedCategoryId;
@@ -147,6 +149,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
   }
 
   bool get _shouldShowSplitSection {
+    if (_preserveUnsplitOnEdit) return false;
     final space = _selectedSpace;
     if (space == null) return false;
     final supportsSplit = _members.length > 1 ||
@@ -188,6 +191,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
       _occurredAtMs = existingTx.occurredAtMs;
       _selectedSpaceId = existingTx.spaceId;
       _selectedCategoryId = existingTx.categoryId;
+      _preserveUnsplitOnEdit = existingTx.splitMode == SplitMode.none;
       _splitMode = existingTx.splitMode == SplitMode.none
           ? SplitMode.equal
           : existingTx.splitMode;
@@ -237,12 +241,18 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
   Future<void> _loadExistingSpaceFallback(String spaceId) async {
     try {
       final space = await _spaceRepo.getSpaceById(spaceId);
-      if (!mounted || space == null) return;
-      if (space.isLocked || space.isArchived) {
-        setState(() => _lockedExistingSpace = space);
-      }
+      if (!mounted) return;
+      setState(() {
+        _didLoadExistingSpace = true;
+        if (space != null && (space.isLocked || space.isArchived)) {
+          _lockedExistingSpace = space;
+          _selectedSpaceId = space.id;
+        }
+      });
     } catch (_) {
-      // Keep UI responsive; repository surfaces errors on save.
+      if (mounted) {
+        setState(() => _didLoadExistingSpace = true);
+      }
     }
   }
 
@@ -299,7 +309,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
     final matchesLockedExisting =
         nextSpaceId != null && _lockedExistingSpace?.id == nextSpaceId;
 
-    if (!matchesUnlocked && !matchesLockedExisting) {
+    if (!matchesUnlocked &&
+        !matchesLockedExisting &&
+        !(_isEditing && !_didLoadExistingSpace)) {
       if (unlocked.any((s) => s.id == defaultPersonalSpaceId)) {
         nextSpaceId = defaultPersonalSpaceId;
       } else if (unlocked.isNotEmpty) {
@@ -985,6 +997,13 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
       setState(() => _errorMessage = 'Choose a space to save this entry.');
       return;
     }
+    if (space.isLocked) {
+      setState(
+        () => _errorMessage =
+            'This space is locked. Unlock it before saving changes.',
+      );
+      return;
+    }
 
     final amountEval = _evaluateAmount();
     final totalMinor = amountEval.amountMinor;
@@ -1136,8 +1155,13 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
         (!splitState.hasInputError &&
             splitState.result.isValid &&
             paymentState.isValid);
-    final canSave =
-        !_isSaving && _selectedSpace != null && hasValidAmount && hasTitle && splitOk;
+    final isSelectedSpaceLocked = _selectedSpace?.isLocked == true;
+    final canSave = !_isSaving &&
+        _selectedSpace != null &&
+        !isSelectedSpaceLocked &&
+        hasValidAmount &&
+        hasTitle &&
+        splitOk;
 
     final allocationByPerson = {
       for (final a in splitState.result.allocations) a.personId: a.shareMinor,
@@ -1326,22 +1350,55 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                     top: BorderSide(color: palette.hairline, width: 1),
                   ),
                 ),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    key: const Key('quick_add_save_button'),
-                    onPressed: canSave ? _save : null,
-                    child: _isSaving
-                        ? SizedBox(
-                            height: 18,
-                            width: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: palette.onAccent,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (isSelectedSpaceLocked)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.md,
+                          vertical: AppSpacing.sm,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.plannedSubtle,
+                          borderRadius: AppRadii.smBorder,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.lock_outline_rounded,
+                              size: 16,
+                              color: palette.planned,
                             ),
-                          )
-                        : Text(_submitLabel),
-                  ),
+                            const SizedBox(width: AppSpacing.sm),
+                            Expanded(
+                              child: Text(
+                                'This space is locked. Unlock it to save changes.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: palette.inkPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    FilledButton(
+                      key: const Key('quick_add_save_button'),
+                      onPressed: canSave ? _save : null,
+                      child: _isSaving
+                          ? SizedBox(
+                              height: 18,
+                              width: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: palette.onAccent,
+                              ),
+                            )
+                          : Text(_submitLabel),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -1550,20 +1607,24 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
             Text('Paid by', style: theme.textTheme.titleSmall),
             const SizedBox(width: AppSpacing.sm),
             if (!_isMultiPayer && singlePayer != null)
-              _PickerChip(
-                key: const Key('quick_add_payer_chip'),
-                icon: PersonAvatar(
-                  name: singlePayer.name,
-                  colorKey: singlePayer.avatarColorKey,
-                  isSelf: singlePayer.isSelf,
-                  size: 20,
+              Flexible(
+                child: _PickerChip(
+                  key: const Key('quick_add_payer_chip'),
+                  icon: PersonAvatar(
+                    name: singlePayer.name,
+                    colorKey: singlePayer.avatarColorKey,
+                    isSelf: singlePayer.isSelf,
+                    size: 20,
+                  ),
+                  label: singlePayer.isSelf ? 'You' : singlePayer.name,
+                  showChevron: _members.length > 1,
+                  onTap: _members.length > 1 ? _openSinglePayerPicker : null,
                 ),
-                label: singlePayer.isSelf ? 'You' : singlePayer.name,
-                showChevron: _members.length > 1,
-                onTap: _members.length > 1 ? _openSinglePayerPicker : null,
-              ),
-            const Spacer(),
-            if (_members.length > 1)
+              )
+            else
+              const Spacer(),
+            if (_members.length > 1) ...[
+              const SizedBox(width: AppSpacing.sm),
               FilterChip(
                 key: const Key('quick_add_multi_payer_toggle'),
                 label: const Text('Split payment'),
@@ -1576,6 +1637,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                   });
                 },
               ),
+            ],
           ],
         ),
         if (_isMultiPayer) ...[
@@ -1894,13 +1956,15 @@ class _PickerChip extends StatelessWidget {
           children: [
             icon,
             const SizedBox(width: AppSpacing.xs + 2),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: palette.inkPrimary,
-                  ),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: palette.inkPrimary,
+                    ),
+              ),
             ),
             if (showChevron) ...[
               const SizedBox(width: AppSpacing.xs),

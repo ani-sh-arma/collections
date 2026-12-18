@@ -488,23 +488,36 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
     );
     _noteController = TextEditingController();
 
-    _spacesSub = widget.spaceRepo.watchSpaces().listen((spaces) {
-      if (!mounted) return;
-      setState(() {
-        _spaces = spaces;
-        if (_spaces.isNotEmpty &&
-            !_spaces.any((s) => s.id == _selectedSpaceId)) {
-          final fallback = _pickSpaceFromList(_spaces);
-          _selectedSpaceId = fallback;
-          final spaceNet = _netForSpace(fallback);
-          if (!_amountEditedByUser && spaceNet != null && spaceNet != 0) {
-            _personPaidYou = spaceNet >= 0;
-            _amountController.text =
-                _formatMajorInput(spaceNet, _activeCurrencyCode);
+    _spacesSub = widget.spaceRepo
+        .watchSpaces(includeArchived: true)
+        .listen(
+      (spaces) {
+        if (!mounted) return;
+        setState(() {
+          final prevCurrency = _activeCurrencyCode;
+          _spaces = spaces;
+          var changedSpace = false;
+          if (_spaces.isNotEmpty &&
+              !_spaces.any((s) => s.id == _selectedSpaceId)) {
+            _selectedSpaceId = _pickSpaceFromList(_spaces);
+            changedSpace = true;
           }
-        }
-      });
-    });
+          final nextCurrency = _activeCurrencyCode;
+          if (!_amountEditedByUser &&
+              (changedSpace || nextCurrency != prevCurrency)) {
+            final spaceNet =
+                _netForSpace(_selectedSpaceId) ?? _totalBreakdownNet();
+            if (spaceNet != 0) {
+              _personPaidYou = spaceNet >= 0;
+              _amountController.text =
+                  _formatMajorInput(spaceNet, nextCurrency);
+              _amountError = null;
+            }
+          }
+        });
+      },
+      onError: (_) {},
+    );
   }
 
   @override
@@ -812,23 +825,26 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
   void initState() {
     super.initState();
     _selectedSpaceId = widget.initialSpaceId ?? defaultPersonalSpaceId;
-    _spacesSub = widget.spaceRepo.watchSpaces().listen((spaces) {
-      if (!mounted) return;
-      setState(() {
-        _spaces = spaces;
-        if (_spaces.isNotEmpty &&
-            !_spaces.any((s) => s.id == _selectedSpaceId)) {
-          final preferred = widget.initialSpaceId ?? defaultPersonalSpaceId;
-          if (_spaces.any((s) => s.id == preferred)) {
-            _selectedSpaceId = preferred;
-          } else if (_spaces.any((s) => s.id == defaultPersonalSpaceId)) {
-            _selectedSpaceId = defaultPersonalSpaceId;
-          } else {
-            _selectedSpaceId = _spaces.first.id;
+    _spacesSub = widget.spaceRepo.watchSpaces().listen(
+      (spaces) {
+        if (!mounted) return;
+        setState(() {
+          _spaces = spaces;
+          if (_spaces.isNotEmpty &&
+              !_spaces.any((s) => s.id == _selectedSpaceId)) {
+            final preferred = widget.initialSpaceId ?? defaultPersonalSpaceId;
+            if (_spaces.any((s) => s.id == preferred)) {
+              _selectedSpaceId = preferred;
+            } else if (_spaces.any((s) => s.id == defaultPersonalSpaceId)) {
+              _selectedSpaceId = defaultPersonalSpaceId;
+            } else {
+              _selectedSpaceId = _spaces.first.id;
+            }
           }
-        }
-      });
-    });
+        });
+      },
+      onError: (_) {},
+    );
   }
 
   @override

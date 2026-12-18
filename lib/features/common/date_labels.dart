@@ -5,8 +5,8 @@ import 'package:intl/intl.dart';
 String formatRelativeDay(int epochMs, {DateTime? now}) {
   final target = DateTime.fromMillisecondsSinceEpoch(epochMs);
   final ref = now ?? DateTime.now();
-  final today = DateTime(ref.year, ref.month, ref.day);
-  final day = DateTime(target.year, target.month, target.day);
+  final today = DateTime.utc(ref.year, ref.month, ref.day);
+  final day = DateTime.utc(target.year, target.month, target.day);
   final diffDays = today.difference(day).inDays;
 
   if (diffDays == 0) return 'Today';

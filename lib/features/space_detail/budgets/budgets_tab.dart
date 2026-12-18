@@ -487,15 +487,19 @@ class _BudgetCard extends StatelessWidget {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    remainingText,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: remainingMinor < 0
-                          ? palette.outflow
-                          : palette.inkSecondary,
-                      fontWeight: remainingMinor < 0
-                          ? FontWeight.w600
-                          : FontWeight.w400,
+                  Expanded(
+                    child: Text(
+                      remainingText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: remainingMinor < 0
+                            ? palette.outflow
+                            : palette.inkSecondary,
+                        fontWeight: remainingMinor < 0
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                      ),
                     ),
                   ),
                   if (limitMinor > 0)
