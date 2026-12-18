@@ -33,6 +33,30 @@ class TransactionTile extends StatelessWidget {
       parts.add(spaceTitle!);
     }
 
+    if (tx.type == TransactionType.poolIn) {
+      parts.add('Pool fund');
+      if (details.payments.length > 1) {
+        parts.add('${details.payments.length} contributors');
+      } else if (details.payments.length == 1) {
+        final contributorName = personNames[details.payments.first.personId];
+        if (contributorName != null && contributorName.isNotEmpty) {
+          parts.add(contributorName);
+        }
+      }
+      parts.add(tx.paymentMethod.label);
+      return parts.join(', ');
+    }
+
+    if (tx.type == TransactionType.poolOut) {
+      parts.add('Pool expense');
+      if (category != null && spaceTitle == null) {
+        parts.add(category!.name);
+      } else {
+        parts.add(tx.paymentMethod.label);
+      }
+      return parts.join(', ');
+    }
+
     if (details.payments.length > 1) {
       parts.add('${details.payments.length} payers');
     } else if (details.payments.length == 1 && tx.splitMode != SplitMode.none) {

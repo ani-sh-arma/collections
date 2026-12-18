@@ -23,7 +23,7 @@ class DriftBudgetRepository implements BudgetRepository {
     String spaceId, {
     required String monthKey,
   }) {
-    final bounds = _monthBoundsUtc(monthKey);
+    final bounds = _monthBoundsLocal(monthKey);
     return _db
         .customSelect(
           'SELECT 1',
@@ -195,7 +195,7 @@ class DriftBudgetRepository implements BudgetRepository {
     return BudgetWithSpent(budget: budget, spentMinor: spentMinor);
   }
 
-  ({int startMs, int endMs}) _monthBoundsUtc(String monthKey) {
+  ({int startMs, int endMs}) _monthBoundsLocal(String monthKey) {
     final match = _monthKeyPattern.firstMatch(monthKey);
     if (match == null) {
       throw DomainValidationException(
@@ -209,8 +209,8 @@ class DriftBudgetRepository implements BudgetRepository {
         'Invalid monthKey month: $monthKey. Expected 01..12.',
       );
     }
-    final startMs = DateTime.utc(year, month, 1).millisecondsSinceEpoch;
-    final endMs = DateTime.utc(year, month + 1, 1).millisecondsSinceEpoch;
+    final startMs = DateTime(year, month, 1).millisecondsSinceEpoch;
+    final endMs = DateTime(year, month + 1, 1).millisecondsSinceEpoch;
     return (startMs: startMs, endMs: endMs);
   }
 

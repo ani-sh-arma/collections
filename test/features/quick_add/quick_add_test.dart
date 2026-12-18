@@ -5,6 +5,7 @@ import 'package:collections/core/database/seed.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/drift/drift_category_repository.dart';
 import 'package:collections/core/repositories/drift/drift_person_repository.dart';
+import 'package:collections/core/repositories/drift/drift_plan_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
 import 'package:collections/core/repositories/preferences_repository.dart';
@@ -24,6 +25,7 @@ void main() {
   late DriftSpaceRepository spaceRepo;
   late DriftPersonRepository personRepo;
   late DriftCategoryRepository categoryRepo;
+  late DriftPlanRepository planRepo;
   late DriftTransactionRepository txRepo;
   late InMemoryPreferencesRepository prefsRepo;
   bool dbClosed = false;
@@ -39,6 +41,7 @@ void main() {
     spaceRepo = DriftSpaceRepository(db, outbox, deviceIdentity);
     personRepo = DriftPersonRepository(db, outbox, deviceIdentity);
     categoryRepo = DriftCategoryRepository(db, outbox, deviceIdentity);
+    planRepo = DriftPlanRepository(db, outbox, deviceIdentity);
     txRepo = DriftTransactionRepository(db, outbox, deviceIdentity);
     prefsRepo = InMemoryPreferencesRepository();
 
@@ -73,6 +76,12 @@ void main() {
     String? initialSpaceId,
     TransactionWithDetails? existing,
     TransactionType? initialType,
+    String? initialPlanItemId,
+    String? initialPlanItemTitle,
+    String? initialTitle,
+    int? initialAmountMinor,
+    String? initialCategoryId,
+    String? initialNote,
   }) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.0;
@@ -98,6 +107,12 @@ void main() {
                       initialSpaceId: initialSpaceId,
                       existing: existing,
                       initialType: initialType,
+                      initialPlanItemId: initialPlanItemId,
+                      initialPlanItemTitle: initialPlanItemTitle,
+                      initialTitle: initialTitle,
+                      initialAmountMinor: initialAmountMinor,
+                      initialCategoryId: initialCategoryId,
+                      initialNote: initialNote,
                       spaceRepository: spaceRepo,
                       personRepository: personRepo,
                       categoryRepository: categoryRepo,
@@ -338,6 +353,264 @@ void main() {
       expect(updated!.transaction.title, 'Specialty coffee');
       expect(updated.transaction.amountMinor, 32000);
       expect(updated.transaction.sync.version, 2);
+
+      await disposeTreeAndTimers(tester);
+    },
+  );
+
+  testWidgets(
+    'prefilling from a PlanItem displays badge and saves transaction linked to planItemId',
+    (tester) async {
+      final planSpace = await tester.runAsync(
+        () => spaceRepo.createSpace(
+          Space(
+            id: 'space_wedding_plan',
+            title: 'Wedding Plan',
+            kind: SpaceKind.plan,
+            currencyCode: 'INR',
+            dateMs: 1700000000000,
+            sync: dummySync,
+          ),
+        ),
+      );
+      expect(planSpace, isNotNull);
+
+      await tester.runAsync(
+        () => planRepo.savePlanItem(
+          PlanItem(
+            id: 'plan_venue_1',
+            spaceId: planSpace!.id,
+            title: 'Venue booking',
+            estimatedMinor: 5000000,
+            categoryId: 'cat_food',
+            position: 0,
+            sync: dummySync,
+          ),
+        ),
+      );
+
+      await pumpSheetHost(
+        tester,
+        initialSpaceId: planSpace!.id,
+        initialPlanItemId: 'plan_venue_1',
+        initialPlanItemTitle: 'Venue booking',
+        initialTitle: 'Grand Hall Deposit',
+        initialAmountMinor: 5000000,
+        initialCategoryId: 'cat_food',
+        initialNote: 'Advance payment',
+      );
+
+      expect(find.text('Linked to plan: Venue booking'), findsOneWidget);
+      final amountField = tester.widget<TextField>(
+        find.byKey(const Key('quick_add_amount_field')),
+      );
+      final titleField = tester.widget<TextField>(
+        find.byKey(const Key('quick_add_title_field')),
+      );
+      final noteField = tester.widget<TextField>(
+        find.byKey(const Key('quick_add_note_field')),
+      );
+      expect(amountField.controller?.text, '50000');
+      expect(titleField.controller?.text, 'Grand Hall Deposit');
+      expect(noteField.controller?.text, 'Advance payment');
+
+      await tester.tap(find.byKey(const Key('quick_add_save_button')));
+      await tester.pump();
+      await drainAsync(tester);
+
+      final saved = await tester.runAsync(
+        () => txRepo.watchSpaceTransactions(planSpace.id).first,
+      );
+      expect(saved, isNotNull);
+      expect(saved!, hasLength(1));
+      expect(saved.first.transaction.planItemId, 'plan_venue_1');
+      expect(saved.first.transaction.title, 'Grand Hall Deposit');
+      expect(saved.first.transaction.amountMinor, 5000000);
+      expect(saved.first.transaction.categoryId, 'cat_food');
+      expect(saved.first.transaction.note, 'Advance payment');
+
+      await disposeTreeAndTimers(tester);
+    },
+  );
+
+  testWidgets(
+    'recording poolIn and poolOut entries saves unsplit transactions with correct type and single payment',
+    (tester) async {
+      final space = await tester.runAsync(seedThreeMemberSplitSpace);
+      expect(space, isNotNull);
+
+      await pumpSheetHost(
+        tester,
+        initialSpaceId: space!.id,
+        initialType: TransactionType.poolIn,
+      );
+
+      expect(find.text('Add pool fund'), findsOneWidget);
+      expect(find.text('Add to pool'), findsOneWidget);
+      expect(find.byType(SplitAllocatorBar), findsNothing);
+      expect(find.byKey(const Key('quick_add_pool_payer_chip')), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('quick_add_amount_field')),
+        '500',
+      );
+      await tester.enterText(
+        find.byKey(const Key('quick_add_title_field')),
+        'Pool contribution',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('quick_add_save_button')));
+      await tester.pump();
+      await drainAsync(tester);
+
+      // Now record a poolOut entry by re-hosting directly with initialType: poolOut.
+      await pumpSheetHost(
+        tester,
+        initialSpaceId: space.id,
+        initialType: TransactionType.poolOut,
+      );
+
+      expect(find.text('Add pool expense'), findsOneWidget);
+      expect(find.text('Spend from pool'), findsOneWidget);
+      expect(find.byType(SplitAllocatorBar), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const Key('quick_add_amount_field')),
+        '200',
+      );
+      await tester.enterText(
+        find.byKey(const Key('quick_add_title_field')),
+        'Pool groceries',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('quick_add_save_button')));
+      await tester.pump();
+      await drainAsync(tester);
+
+      final saved = await tester.runAsync(
+        () => txRepo.watchSpaceTransactions(space.id).first,
+      );
+      expect(saved, isNotNull);
+      expect(saved!, hasLength(2));
+
+      final poolIn =
+          saved.singleWhere((t) => t.transaction.type == TransactionType.poolIn);
+      expect(poolIn.transaction.splitMode, SplitMode.none);
+      expect(poolIn.splits, isEmpty);
+      expect(poolIn.payments, hasLength(1));
+      expect(poolIn.payments.first.personId, selfPersonId);
+      expect(poolIn.payments.first.amountMinor, 50000);
+
+      final poolOut =
+          saved.singleWhere((t) => t.transaction.type == TransactionType.poolOut);
+      expect(poolOut.transaction.splitMode, SplitMode.none);
+      expect(poolOut.splits, isEmpty);
+      expect(poolOut.payments, hasLength(1));
+      expect(poolOut.payments.first.personId, selfPersonId);
+      expect(poolOut.payments.first.amountMinor, 20000);
+
+      await disposeTreeAndTimers(tester);
+    },
+  );
+
+  testWidgets(
+    'editing existing split after removing a member still shows participant and preserves split on save',
+    (tester) async {
+      final space = await tester.runAsync(seedThreeMemberSplitSpace);
+      expect(space, isNotNull);
+
+      final initial = await tester.runAsync(
+        () => txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_split_removed_member',
+            spaceId: space!.id,
+            title: 'Old dinner',
+            type: TransactionType.expense,
+            amountMinor: 10000,
+            currencyCode: 'INR',
+            paymentMethod: PaymentMethod.upi,
+            splitMode: SplitMode.exact,
+            occurredAtMs: 1700000000000,
+            sync: dummySync,
+          ),
+          payments: [
+            TransactionPayment(
+              id: 'pay_self_1',
+              transactionId: 'tx_split_removed_member',
+              personId: selfPersonId,
+              amountMinor: 10000,
+              sync: dummySync,
+            ),
+          ],
+          splits: [
+            TransactionSplit(
+              id: 'split_self_1',
+              transactionId: 'tx_split_removed_member',
+              personId: selfPersonId,
+              shareMinor: 3000,
+              inputValue: 3000,
+              sync: dummySync,
+            ),
+            TransactionSplit(
+              id: 'split_alice_1',
+              transactionId: 'tx_split_removed_member',
+              personId: 'person_alice',
+              shareMinor: 3000,
+              inputValue: 3000,
+              sync: dummySync,
+            ),
+            TransactionSplit(
+              id: 'split_bob_1',
+              transactionId: 'tx_split_removed_member',
+              personId: 'person_bob',
+              shareMinor: 4000,
+              inputValue: 4000,
+              sync: dummySync,
+            ),
+          ],
+        ),
+      );
+      expect(initial, isNotNull);
+
+      // Remove Bob from the space after the transaction was created.
+      await tester.runAsync(() => spaceRepo.removeMember(space!.id, 'person_bob'));
+
+      await pumpSheetHost(tester, existing: initial);
+
+      // Bob should still be displayed and his exact split input restored.
+      expect(find.text('Bob'), findsOneWidget);
+      expect(find.text('Former member'), findsOneWidget);
+      final bobSplitField = tester.widget<TextField>(
+        find.byKey(const Key('quick_add_split_input_person_bob')),
+      );
+      expect(bobSplitField.controller?.text, '40');
+
+      await tester.enterText(
+        find.byKey(const Key('quick_add_title_field')),
+        'Updated dinner',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('quick_add_save_button')));
+      await tester.pump();
+      await drainAsync(tester);
+
+      final updated = await tester.runAsync(
+        () => txRepo.getTransactionById('tx_split_removed_member'),
+      );
+      expect(updated, isNotNull);
+      expect(updated!.transaction.title, 'Updated dinner');
+      expect(updated.splits, hasLength(3));
+      final sharesByPerson = {
+        for (final s in updated.splits) s.personId: s.shareMinor,
+      };
+      expect(sharesByPerson, {
+        selfPersonId: 3000,
+        'person_alice': 3000,
+        'person_bob': 4000,
+      });
 
       await disposeTreeAndTimers(tester);
     },
