@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:collections/core/di/service_locator.dart';
 import 'package:collections/core/models/v2_models.dart';
-import 'package:collections/core/repositories/backup_repository.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/core/utils/csv_exporter.dart';
 import 'package:collections/core/utils/share_file_utils.dart';

@@ -4,13 +4,12 @@ import 'package:get_it/get_it.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../app/theme_cubit.dart';
-import '../../features/event_detail/cubit/event_detail_cubit.dart';
-import '../../features/events/cubit/events_cubit.dart';
-import '../../features/import_export/cubit/import_export_cubit.dart';
 import '../database/database.dart';
 import '../database/drift_device_identity_provider.dart';
+import '../repositories/backup_repository.dart';
 import '../repositories/budget_repository.dart';
 import '../repositories/category_repository.dart';
+import '../repositories/drift/drift_backup_repository.dart';
 import '../repositories/drift/drift_budget_repository.dart';
 import '../repositories/drift/drift_category_repository.dart';
 import '../repositories/drift/drift_person_repository.dart';
@@ -19,8 +18,6 @@ import '../repositories/drift/drift_settlement_repository.dart';
 import '../repositories/drift/drift_sheet_repository.dart';
 import '../repositories/drift/drift_space_repository.dart';
 import '../repositories/drift/drift_transaction_repository.dart';
-import '../repositories/drift_event_repository.dart';
-import '../repositories/event_repository.dart';
 import '../repositories/person_repository.dart';
 import '../repositories/plan_repository.dart';
 import '../repositories/preferences_repository.dart';
@@ -119,25 +116,11 @@ Future<void> setupServiceLocator() async {
       ),
     );
 
-    // Legacy v1 compatibility repository & cubits
-    sl.registerLazySingleton<EventRepository>(
-      () => DriftEventRepository(
+    sl.registerLazySingleton<BackupRepository>(
+      () => DriftBackupRepository(
         sl<AppDatabase>(),
-        outbox: sl<SyncOutboxWriter>(),
-        deviceId: sl<DeviceIdentityProvider>(),
+        sl<DeviceIdentityProvider>(),
       ),
-    );
-
-    sl.registerFactory<EventsCubit>(
-      () => EventsCubit(repository: sl<EventRepository>()),
-    );
-
-    sl.registerFactory<EventDetailCubit>(
-      () => EventDetailCubit(repository: sl<EventRepository>()),
-    );
-
-    sl.registerFactory<ImportExportCubit>(
-      () => ImportExportCubit(repository: sl<EventRepository>()),
     );
   } catch (e) {
     log('Error setting up service locator: $e');
