@@ -2,6 +2,7 @@ import 'package:collections/app/app.dart';
 import 'package:collections/core/database/database.dart';
 import 'package:collections/core/database/drift_device_identity_provider.dart';
 import 'package:collections/core/di/service_locator.dart';
+import 'package:collections/core/repositories/drift/drift_backup_repository.dart';
 import 'package:collections/core/repositories/drift/drift_budget_repository.dart';
 import 'package:collections/core/repositories/drift/drift_category_repository.dart';
 import 'package:collections/core/repositories/drift/drift_person_repository.dart';
@@ -10,12 +11,12 @@ import 'package:collections/core/repositories/drift/drift_settlement_repository.
 import 'package:collections/core/repositories/drift/drift_sheet_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
-import 'package:collections/core/repositories/drift_event_repository.dart';
-import 'package:collections/core/repositories/event_repository.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/core/sync/sync.dart';
 import 'package:collections/features/common/space_summary_tile.dart';
-import 'package:collections/features/shell/tab_placeholders.dart';
+import 'package:collections/features/import_export/import_export.dart';
+import 'package:collections/features/settings/settings.dart';
+import 'package:collections/features/trash/trash.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -64,9 +65,10 @@ void main() {
     sl.registerSingleton<SheetRepository>(
       DriftSheetRepository(db, outbox, deviceId),
     );
-    sl.registerSingleton<EventRepository>(
-      DriftEventRepository(db, outbox: outbox, deviceId: deviceId),
+    sl.registerSingleton<BackupRepository>(
+      DriftBackupRepository(db, deviceId),
     );
+    sl.registerSingleton<SyncEngine>(const NoOpSyncEngine());
   });
 
   tearDown(() async {
@@ -135,7 +137,7 @@ void main() {
       await tester.tap(find.byTooltip('Settings'));
       await tester.pumpAndSettle();
 
-      expect(find.byType(SettingsPlaceholderPage), findsOneWidget);
+      expect(find.byType(SettingsPage), findsOneWidget);
       expect(find.text('Appearance'), findsOneWidget);
 
       await tester.tap(find.text('Dark'));
@@ -169,6 +171,43 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(retried, isTrue);
+
+      await drainAndDispose(tester);
+    },
+  );
+
+  testWidgets(
+    'Settings navigates to BackupRestorePage and TrashPage via AppRouter',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(CollectionsApp(preferencesRepository: prefs));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Settings'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Backup and restore'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Backup and restore'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(BackupRestorePage), findsOneWidget);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(SettingsPage), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Trash'),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('Trash'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TrashPage), findsOneWidget);
 
       await drainAndDispose(tester);
     },

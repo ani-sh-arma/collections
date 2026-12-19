@@ -6,7 +6,6 @@ import 'package:collections/core/database/drift_sync_outbox_writer.dart';
 import 'package:collections/core/database/seed.dart';
 import 'package:collections/core/domain/exceptions.dart';
 import 'package:collections/core/domain/settlement_engine.dart';
-import 'package:collections/core/models/models.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/drift/drift_budget_repository.dart';
 import 'package:collections/core/repositories/drift/drift_category_repository.dart';
@@ -16,7 +15,6 @@ import 'package:collections/core/repositories/drift/drift_settlement_repository.
 import 'package:collections/core/repositories/drift/drift_sheet_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
-import 'package:collections/core/repositories/drift_event_repository.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
@@ -39,7 +37,6 @@ void main() {
   late DriftPlanRepository planRepo;
   late DriftBudgetRepository budgetRepo;
   late DriftSheetRepository sheetRepo;
-  late DriftEventRepository eventRepo;
 
   final dummySync = SyncMetadata.initial(nowMs: 1700000000000);
 
@@ -56,11 +53,6 @@ void main() {
     planRepo = DriftPlanRepository(db, outbox, deviceIdentity);
     budgetRepo = DriftBudgetRepository(db, outbox, deviceIdentity);
     sheetRepo = DriftSheetRepository(db, outbox, deviceIdentity);
-    eventRepo = DriftEventRepository(
-      db,
-      outbox: outbox,
-      deviceId: deviceIdentity,
-    );
 
     // Ensure onCreate + seedInitialData run before tests inspect tables directly.
     await personRepo.getSelf();
@@ -1195,118 +1187,6 @@ void main() {
       ]);
       final s2RowsAfter = (await sheetRepo.watchSheet('sp_r2').first).rows;
       expect(s2RowsAfter.single.position, 1);
-    });
-  });
-
-  group('DriftEventRepository (legacy adapter)', () {
-    test('defaults, synthetic addcol, currency conversion, totals, lock toggle, and export/import round-trip', () async {
-      final event = Event(
-        id: 'ev_legacy',
-        title: 'Saraswati Puja',
-        description: 'Hostel wing',
-        date: DateTime.fromMillisecondsSinceEpoch(1700000000000),
-        gradientColorA: '#1E3A8A',
-        gradientColorB: '#0F172A',
-      );
-      await eventRepo.createEventWithDefaults(event);
-
-      final cols = await eventRepo.getEventColumns('ev_legacy');
-      expect(cols, hasLength(5));
-      expect(cols.last.key, 'addcol');
-      expect(cols.last.type, ColumnType.action);
-
-      final rows = await eventRepo.getEventRows('ev_legacy');
-      expect(rows, hasLength(5));
-
-      final roomCol = cols.singleWhere((c) => c.key == 'room');
-      final amountCol = cols.singleWhere((c) => c.key == 'amount');
-      final onlineCol = cols.singleWhere((c) => c.key == 'online');
-
-      await eventRepo.createCell(
-        Cell(id: 'c_room', rowId: rows[0].id, columnId: roomCol.id, valueText: '204'),
-      );
-      await eventRepo.createCell(
-        Cell(
-          id: 'c_amt1',
-          rowId: rows[0].id,
-          columnId: amountCol.id,
-          valueNumber: 12.50,
-        ),
-      );
-      await eventRepo.createCell(
-        Cell(
-          id: 'c_on1',
-          rowId: rows[0].id,
-          columnId: onlineCol.id,
-          valueBool: true,
-        ),
-      );
-
-      // Verify underlying sheet_cells stores integer minor 1250 and null valueNumber.
-      final rawCell = await (db.select(db.sheetCells)
-            ..where(
-              (c) => c.rowId.equals(rows[0].id) & c.columnId.equals(amountCol.id),
-            ))
-          .getSingle();
-      expect(rawCell.valueMinor, 1250);
-      expect(rawCell.valueNumber, isNull);
-
-      final fetchedCell = await eventRepo.getCell(rows[0].id, amountCol.id);
-      expect(fetchedCell, isNotNull);
-      expect(fetchedCell!.valueNumber, 12.5);
-
-      await eventRepo.updateCell(fetchedCell.copyWith(valueNumber: 25.75));
-      final updatedRawCell = await (db.select(db.sheetCells)
-            ..where((c) => c.id.equals(rawCell.id)))
-          .getSingle();
-      expect(updatedRawCell.valueMinor, 2575);
-
-      await eventRepo.createCell(
-        Cell(
-          id: 'c_amt2',
-          rowId: rows[1].id,
-          columnId: amountCol.id,
-          valueNumber: 10.25,
-        ),
-      );
-
-      final totals = await eventRepo.calculateEventTotals('ev_legacy');
-      expect(totals.onlineTotal, 25.75);
-      expect(totals.offlineTotal, 10.25);
-      expect(totals.grandTotal, 36.0);
-
-      // Lock toggle via updateEvent works; content edits while locked throw.
-      await eventRepo.updateEvent(event.copyWith(locked: true));
-      expect((await eventRepo.getEventById('ev_legacy'))!.locked, isTrue);
-
-      await expectLater(
-        eventRepo.updateEvent(event.copyWith(locked: true, title: 'Blocked')),
-        throwsA(isA<SpaceLockedException>()),
-      );
-
-      // Export while locked and import into a fresh event ID.
-      final exported = await eventRepo.exportEvents(['ev_legacy']);
-      expect(exported.events, hasLength(1));
-      expect(exported.events.first.columns, hasLength(4));
-
-      final importedIds = await eventRepo.importEvents(exported);
-      expect(importedIds, hasLength(1));
-      final importedId = importedIds.first;
-      expect(importedId, isNot('ev_legacy'));
-
-      final importedEvent = await eventRepo.getEventById(importedId);
-      expect(importedEvent, isNotNull);
-      expect(importedEvent!.title, 'Saraswati Puja');
-      expect(importedEvent.locked, isTrue);
-
-      final importedTotals = await eventRepo.getEventTotals(importedId);
-      expect(importedTotals!.onlineTotal, 25.75);
-      expect(importedTotals.offlineTotal, 10.25);
-      expect(importedTotals.grandTotal, 36.0);
-
-      // Unlock original event cleanly.
-      await eventRepo.updateEvent(event.copyWith(locked: false));
-      expect((await eventRepo.getEventById('ev_legacy'))!.locked, isFalse);
     });
   });
 

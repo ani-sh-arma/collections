@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../design/design.dart';
-import '../features/events/pages/events_page.dart';
+import '../features/import_export/import_export.dart';
 import '../features/people/people.dart';
+import '../features/settings/settings.dart';
 import '../features/shell/app_shell.dart';
-import '../features/shell/tab_placeholders.dart';
 import '../features/space_detail/space_detail.dart';
+import '../features/trash/trash.dart';
 
 /// Named route constants for the application.
 class AppRoutes {
@@ -13,7 +14,8 @@ class AppRoutes {
 
   static const String home = '/';
   static const String settings = '/settings';
-  static const String legacyEvents = '/legacy-events';
+  static const String trash = '/trash';
+  static const String backupRestore = '/backup-restore';
   static const String spaceDetail = '/space';
   static const String personDetail = '/person';
 }
@@ -33,13 +35,19 @@ class AppRouter {
         return SharedAxisRoute<void>(
           settings: settings,
           direction: SharedAxisDirection.horizontal,
-          builder: (_) => const SettingsPlaceholderPage(),
+          builder: (_) => const SettingsPage(),
         );
-      case AppRoutes.legacyEvents:
+      case AppRoutes.trash:
         return SharedAxisRoute<void>(
           settings: settings,
           direction: SharedAxisDirection.horizontal,
-          builder: (_) => const EventsPage(),
+          builder: (_) => const TrashPage(),
+        );
+      case AppRoutes.backupRestore:
+        return SharedAxisRoute<void>(
+          settings: settings,
+          direction: SharedAxisDirection.horizontal,
+          builder: (_) => const BackupRestorePage(),
         );
       case AppRoutes.spaceDetail:
         final args = settings.arguments;
