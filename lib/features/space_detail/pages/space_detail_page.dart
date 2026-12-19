@@ -2,12 +2,10 @@ import 'dart:async';
 
 import 'package:collections/core/di/service_locator.dart';
 import 'package:collections/core/models/v2_models.dart';
-import 'package:collections/core/repositories/event_repository.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/common/date_labels.dart';
 import 'package:collections/features/common/enum_labels.dart';
-import 'package:collections/features/event_detail/pages/event_detail_page.dart';
 import 'package:collections/features/quick_add/quick_add.dart';
 import 'package:collections/features/spaces/spaces.dart';
 import 'package:flutter/material.dart';
@@ -17,8 +15,9 @@ import '../balances/balances.dart';
 import '../budgets/budgets_tab.dart';
 import '../insights/insights_tab.dart';
 import '../plan/plan.dart';
+import '../sheet/sheet.dart';
 
-enum _SpaceMenuAction { edit, addToPool, spendFromPool, pin, archive }
+enum _SpaceMenuAction { edit, addColumn, addToPool, spendFromPool, pin, archive }
 
 /// Unified detail host page that renders a [Space]'s enabled modules.
 class SpaceDetailPage extends StatefulWidget {
@@ -31,7 +30,7 @@ class SpaceDetailPage extends StatefulWidget {
   final CategoryRepository? categoryRepository;
   final PersonRepository? personRepository;
   final PreferencesRepository? preferencesRepository;
-  final EventRepository? eventRepository;
+  final SheetRepository? sheetRepository;
 
   const SpaceDetailPage({
     super.key,
@@ -44,7 +43,7 @@ class SpaceDetailPage extends StatefulWidget {
     this.categoryRepository,
     this.personRepository,
     this.preferencesRepository,
-    this.eventRepository,
+    this.sheetRepository,
   });
 
   @override
@@ -70,6 +69,15 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     SpaceModule.insights,
   ];
 
+  static const List<SpaceModule> _collectionModuleOrder = [
+    SpaceModule.sheet,
+    SpaceModule.activity,
+    SpaceModule.balances,
+    SpaceModule.plan,
+    SpaceModule.budgets,
+    SpaceModule.insights,
+  ];
+
   late SpaceRepository _spaceRepo;
   late TransactionRepository _transactionRepo;
   late SettlementRepository _settlementRepo;
@@ -78,9 +86,10 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   late CategoryRepository _categoryRepo;
   late PersonRepository _personRepo;
   late PreferencesRepository _prefsRepo;
-  late EventRepository _eventRepo;
+  late SheetRepository _sheetRepo;
 
   final PageController _pageController = PageController();
+  final SheetTabController _sheetTabController = SheetTabController();
   double _pageOffset = 0;
   int _activeIndex = 0;
   SpaceModule? _activeModule;
@@ -120,7 +129,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     _categoryRepo = widget.categoryRepository ?? sl<CategoryRepository>();
     _personRepo = widget.personRepository ?? sl<PersonRepository>();
     _prefsRepo = widget.preferencesRepository ?? sl<PreferencesRepository>();
-    _eventRepo = widget.eventRepository ?? sl<EventRepository>();
+    _sheetRepo = widget.sheetRepository ?? sl<SheetRepository>();
   }
 
   @override
@@ -135,7 +144,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
         oldWidget.categoryRepository != widget.categoryRepository ||
         oldWidget.personRepository != widget.personRepository ||
         oldWidget.preferencesRepository != widget.preferencesRepository ||
-        oldWidget.eventRepository != widget.eventRepository;
+        oldWidget.sheetRepository != widget.sheetRepository;
     if (oldWidget.spaceId != widget.spaceId || reposChanged) {
       _resolveRepositories();
       _space = null;
@@ -278,9 +287,11 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     final enabled = space.enabledModules.isNotEmpty
         ? space.enabledModules
         : space.kind.defaultModules;
-    final order = space.kind == SpaceKind.plan
-        ? _planModuleOrder
-        : _canonicalModuleOrder;
+    final order = switch (space.kind) {
+      SpaceKind.plan => _planModuleOrder,
+      SpaceKind.collection => _collectionModuleOrder,
+      _ => _canonicalModuleOrder,
+    };
     final ordered = [
       for (final module in order)
         if (enabled.contains(module)) module,
@@ -300,9 +311,17 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     );
   }
 
-  void _selectModule(List<SpaceModule> modules, SpaceModule module) {
+  Future<void> _selectModule(
+    List<SpaceModule> modules,
+    SpaceModule module,
+  ) async {
     final targetIndex = modules.indexOf(module);
     if (targetIndex < 0) return;
+
+    if (_activeModule == SpaceModule.sheet && module != SpaceModule.sheet) {
+      await _sheetTabController.flushPendingWrites();
+      if (!mounted) return;
+    }
 
     setState(() {
       _activeIndex = targetIndex;
@@ -325,6 +344,9 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   Future<void> _toggleLock(Space space) async {
     AppHaptics.selection();
     try {
+      if (!space.isLocked) {
+        await _sheetTabController.flushPendingWrites();
+      }
       await _spaceRepo.setLocked(space.id, !space.isLocked);
     } catch (_) {
       _showSnackBar('Could not update lock state.');
@@ -377,6 +399,8 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           personRepository: _personRepo,
           preferencesRepository: _prefsRepo,
         );
+      case _SpaceMenuAction.addColumn:
+        await _sheetTabController.openAddColumn();
       case _SpaceMenuAction.addToPool:
         await _openQuickAdd(
           space: space,
@@ -401,24 +425,6 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
         } catch (_) {
           _showSnackBar('Could not update archive state.');
         }
-    }
-  }
-
-  Future<void> _openLegacySheet(Space space) async {
-    try {
-      final event = await _eventRepo.getEventById(space.id);
-      if (!mounted) return;
-      if (event == null) {
-        _showSnackBar('No current sheet found for this space.');
-        return;
-      }
-      await Navigator.of(context).push(
-        SharedAxisRoute<void>(
-          builder: (_) => EventDetailPage(eventId: event.id),
-        ),
-      );
-    } catch (_) {
-      _showSnackBar('Could not open the current sheet.');
     }
   }
 
@@ -456,7 +462,12 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           tooltip: 'Add plan item',
           child: const Icon(Icons.add_rounded),
         ),
-      SpaceModule.insights || SpaceModule.sheet => null,
+      SpaceModule.sheet => FloatingActionButton(
+          onPressed: () => unawaited(_sheetTabController.openAddRow()),
+          tooltip: 'Add row',
+          child: const Icon(Icons.add_rounded),
+        ),
+      SpaceModule.insights => null,
     };
   }
 
@@ -524,13 +535,24 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
             initialNote: item.note,
           ),
         ),
-      SpaceModule.sheet => EmptyStateView(
-          icon: Icons.table_chart_outlined,
-          title: 'Collection sheet',
-          message:
-              'The upgraded inline sheet arrives in Phase 5. You can open the current sheet now.',
-          actionLabel: 'Open current sheet',
-          onAction: () => _openLegacySheet(space),
+      SpaceModule.sheet => SheetTab(
+          space: space,
+          peopleById: _peopleById,
+          people: _peopleById.values.toList(growable: false),
+          sheetRepo: _sheetRepo,
+          transactionRepo: _transactionRepo,
+          trimZeroDecimals: trimZeroDecimals,
+          controller: _sheetTabController,
+          onAddPoolExpense: space.isLocked
+              ? null
+              : () {
+                  unawaited(
+                    _openQuickAdd(
+                      space: space,
+                      initialType: TransactionType.poolOut,
+                    ),
+                  );
+                },
         ),
     };
   }
@@ -625,6 +647,11 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                 value: _SpaceMenuAction.edit,
                 child: Text('Edit space'),
               ),
+              if (activeModule == SpaceModule.sheet && !space.isLocked)
+                const PopupMenuItem(
+                  value: _SpaceMenuAction.addColumn,
+                  child: Text('Add column'),
+                ),
               if (space.kind != SpaceKind.personal && !space.isLocked) ...[
                 const PopupMenuItem(
                   value: _SpaceMenuAction.addToPool,
@@ -704,7 +731,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                 ],
                 selected: activeModule,
                 pageOffset: _pageOffset.clamp(0.0, (modules.length - 1).toDouble()),
-                onChanged: (module) => _selectModule(modules, module),
+                onChanged: (module) => unawaited(_selectModule(modules, module)),
               ),
             ),
           Expanded(
@@ -714,6 +741,10 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                     controller: _pageController,
                     itemCount: modules.length,
                     onPageChanged: (index) {
+                      if (_activeModule == SpaceModule.sheet &&
+                          modules[index] != SpaceModule.sheet) {
+                        unawaited(_sheetTabController.flushPendingWrites());
+                      }
                       setState(() {
                         _activeIndex = index;
                         _activeModule = modules[index];

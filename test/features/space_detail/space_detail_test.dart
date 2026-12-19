@@ -9,9 +9,9 @@ import 'package:collections/core/repositories/drift/drift_category_repository.da
 import 'package:collections/core/repositories/drift/drift_person_repository.dart';
 import 'package:collections/core/repositories/drift/drift_plan_repository.dart';
 import 'package:collections/core/repositories/drift/drift_settlement_repository.dart';
+import 'package:collections/core/repositories/drift/drift_sheet_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
-import 'package:collections/core/repositories/drift_event_repository.dart';
 import 'package:collections/core/repositories/preferences_repository.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
@@ -34,7 +34,7 @@ void main() {
   late DriftBudgetRepository budgetRepo;
   late DriftCategoryRepository categoryRepo;
   late DriftPersonRepository personRepo;
-  late DriftEventRepository eventRepo;
+  late DriftSheetRepository sheetRepo;
   late InMemoryPreferencesRepository prefsRepo;
 
   setUp(() async {
@@ -48,7 +48,7 @@ void main() {
     budgetRepo = DriftBudgetRepository(db, outbox, deviceId);
     categoryRepo = DriftCategoryRepository(db, outbox, deviceId);
     personRepo = DriftPersonRepository(db, outbox, deviceId);
-    eventRepo = DriftEventRepository(db, outbox: outbox, deviceId: deviceId);
+    sheetRepo = DriftSheetRepository(db, outbox, deviceId);
     prefsRepo = InMemoryPreferencesRepository(defaultCurrencyCode: 'INR');
 
     // Trigger onCreate + initial seed (self, default categories, Personal space).
@@ -141,7 +141,7 @@ void main() {
               categoryRepository: categoryRepo,
               personRepository: personRepo,
               preferencesRepository: prefsRepo,
-              eventRepository: eventRepo,
+              sheetRepository: sheetRepo,
             ),
           ),
         );
@@ -294,7 +294,7 @@ void main() {
               categoryRepository: categoryRepo,
               personRepository: personRepo,
               preferencesRepository: prefsRepo,
-              eventRepository: eventRepo,
+              sheetRepository: sheetRepo,
             ),
           ),
         );
@@ -400,7 +400,7 @@ void main() {
               categoryRepository: categoryRepo,
               personRepository: personRepo,
               preferencesRepository: prefsRepo,
-              eventRepository: eventRepo,
+              sheetRepository: sheetRepo,
             ),
           ),
         );
@@ -480,6 +480,168 @@ void main() {
 
         expect(find.text('Venue booking'), findsOneWidget);
         expect(find.bySemanticsLabel('₹20,000'), findsWidgets);
+
+        expect(tester.takeException(), isNull);
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'Collection space shows Sheet first, updates totals, logs pool expense, and locks',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final sync = SyncMetadata.initial(nowMs: now);
+
+        final collectionSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_collection_ganesh',
+            title: 'Ganesh Utsav',
+            description: 'Community collection',
+            kind: SpaceKind.collection,
+            iconKey: 'groups',
+            colorKey: 'cobalt',
+            dateMs: now,
+            currencyCode: 'INR',
+            perMemberTargetMinor: 50000, // ₹500
+            enabledModules: const {SpaceModule.sheet, SpaceModule.activity},
+            sync: sync,
+          ),
+        );
+        await sheetRepo.createDefaultColumnsAndRows(
+          collectionSpace.id,
+          rowCount: 3,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            SpaceDetailPage(
+              spaceId: collectionSpace.id,
+              spaceRepository: spaceRepo,
+              transactionRepository: txRepo,
+              settlementRepository: settlementRepo,
+              planRepository: planRepo,
+              budgetRepository: budgetRepo,
+              categoryRepository: categoryRepo,
+              personRepository: personRepo,
+              preferencesRepository: prefsRepo,
+              sheetRepository: sheetRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Ganesh Utsav'));
+        await pumpUntilFound(tester, find.byType(SheetTable));
+        await tester.pumpAndSettle();
+
+        // Sheet tab appears before Activity tab and Add row FAB is shown.
+        expect(
+          tester.getTopLeft(find.text('Sheet')).dx,
+          lessThan(tester.getTopLeft(find.text('Activity')).dx),
+        );
+        expect(find.byTooltip('Add row'), findsOneWidget);
+
+        // Enter '500' in the first row's currency cell and let it flush.
+        final data = await tester.runAsync(
+          () => sheetRepo.watchSheet(collectionSpace.id).first,
+        );
+        expect(data, isNotNull);
+        final amountCol = data!.columns.firstWhere((c) => c.key == 'amount');
+        final row1 = data.rows.first;
+
+        final amountCell = find.byKey(
+          ValueKey('sheet_cell_${row1.id}_${amountCol.id}'),
+        );
+        await tester.ensureVisible(amountCell);
+        await tester.tap(amountCell);
+        await tester.pump();
+        await tester.enterText(amountCell, '500');
+        await tester.pump(const Duration(milliseconds: 350));
+        await drainAsync(tester, 150);
+        await pumpUntilFound(tester, find.text('1/3 paid'));
+        await tester.pumpAndSettle();
+
+        // Scroll back to top so SheetSummaryCard is visible.
+        final sheetList = find
+            .descendant(
+              of: find.byType(SheetTab),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.drag(sheetList, const Offset(0, 400));
+        await tester.pumpAndSettle();
+
+        int summaryAmountCount(String formatted) {
+          final amounts = tester.widgetList<AnimatedAmount>(
+            find.descendant(
+              of: find.byType(SheetSummaryCard),
+              matching: find.byType(AnimatedAmount),
+            ),
+          );
+          return amounts.where((w) => w.money?.format() == formatted).length;
+        }
+
+        expect(find.text('1/3 paid'), findsOneWidget);
+        expect(summaryAmountCount('₹500'), greaterThanOrEqualTo(1));
+
+        // Tap Log expense -> opens prefilled QuickAddExpenseSheet (Add pool expense).
+        final logExpenseButton = find.byKey(
+          const ValueKey('sheet_summary_log_expense_button'),
+        );
+        await tester.ensureVisible(logExpenseButton);
+        await tester.tap(logExpenseButton);
+        await drainAsync(tester);
+        await pumpUntilFound(tester, find.text('Add pool expense'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Add pool expense'), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('quick_add_amount_field')),
+          '200',
+        );
+        await tester.enterText(
+          find.byKey(const Key('quick_add_title_field')),
+          'Flowers',
+        );
+        await tester.pump();
+
+        final saveButton = find.byKey(const Key('quick_add_save_button'));
+        await tester.ensureVisible(saveButton);
+        await tester.tap(saveButton);
+        await tester.pump();
+        await drainAsync(tester, 200);
+        await pumpUntilFound(tester, find.text('Pool remaining'));
+        await tester.pumpAndSettle();
+
+        // Pool remaining reactively updates to ₹300 (₹500 - ₹200).
+        expect(summaryAmountCount('₹300'), greaterThanOrEqualTo(1));
+        expect(summaryAmountCount('₹200'), greaterThanOrEqualTo(1));
+
+        // Switch to Activity tab and verify Flowers appears.
+        await tester.tap(find.text('Activity'));
+        await drainAsync(tester);
+        await pumpUntilFound(tester, find.text('Flowers'));
+        await tester.pumpAndSettle();
+        expect(find.text('Flowers'), findsOneWidget);
+
+        // Switch back to Sheet, lock the space -> banner appears and FAB hides.
+        await tester.tap(find.text('Sheet'));
+        await drainAsync(tester);
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Add row'), findsOneWidget);
+
+        await tester.tap(find.byTooltip('Lock space'));
+        await pumpUntilFound(
+          tester,
+          find.text('Locked. Unlock to add or edit entries.'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Locked. Unlock to add or edit entries.'),
+          findsOneWidget,
+        );
+        expect(find.byTooltip('Add row'), findsNothing);
 
         expect(tester.takeException(), isNull);
         await disposeWidgetTree(tester);
