@@ -60,6 +60,8 @@ class _SheetTableState extends State<SheetTable> {
 
   final ScrollController _horizontalScrollController = ScrollController();
   final Map<String, FocusNode> _focusNodes = {};
+  final List<FocusNode> _deferredDisposeNodes = <FocusNode>[];
+  bool _disposeCallbackScheduled = false;
 
   bool get _canReorder =>
       !widget.space.isLocked &&
@@ -103,6 +105,10 @@ class _SheetTableState extends State<SheetTable> {
       node.dispose();
     }
     _focusNodes.clear();
+    for (final node in _deferredDisposeNodes) {
+      node.dispose();
+    }
+    _deferredDisposeNodes.clear();
     _horizontalScrollController.dispose();
     super.dispose();
   }
@@ -118,8 +124,24 @@ class _SheetTableState extends State<SheetTable> {
     final staleKeys = _focusNodes.keys
         .where((key) => !activeKeys.contains(key))
         .toList(growable: false);
+    if (staleKeys.isEmpty) return;
+
     for (final key in staleKeys) {
-      _focusNodes.remove(key)?.dispose();
+      final removed = _focusNodes.remove(key);
+      if (removed != null) {
+        _deferredDisposeNodes.add(removed);
+      }
+    }
+    if (!_disposeCallbackScheduled) {
+      _disposeCallbackScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _disposeCallbackScheduled = false;
+        final nodes = List<FocusNode>.of(_deferredDisposeNodes);
+        _deferredDisposeNodes.clear();
+        for (final node in nodes) {
+          node.dispose();
+        }
+      });
     }
   }
 
@@ -732,10 +754,16 @@ class _SerialCell extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            '$position',
-            style: AppTypography.amountSmall(palette).copyWith(
-              color: palette.inkSecondary,
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '$position',
+                style: AppTypography.amountSmall(palette).copyWith(
+                  color: palette.inkSecondary,
+                ),
+              ),
             ),
           ),
           if (person != null) ...[
@@ -823,9 +851,19 @@ class _EditableTextCellState extends State<_EditableTextCell> {
   void _onFocusChanged() {
     if (!mounted) return;
     if (!widget.focusNode.hasFocus) {
-      unawaited(
-        context.read<SheetCubit>().flushCell(widget.rowId, widget.column.id),
-      );
+      unawaited(_flushAndSyncOnBlur());
+    }
+  }
+
+  Future<void> _flushAndSyncOnBlur() async {
+    final cubit = context.read<SheetCubit>();
+    await cubit.flushCell(widget.rowId, widget.column.id);
+    if (!mounted || widget.focusNode.hasFocus) return;
+    final latest = cubit.state.cellFor(widget.rowId, widget.column.id);
+    _lastSyncedCell = latest;
+    final formatted = _formatCell(latest);
+    if (_controller.text != formatted) {
+      _scheduleControllerSync(formatted);
     }
   }
 

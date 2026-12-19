@@ -18,6 +18,7 @@ import 'sheet_table.dart';
 /// Imperative handle allowing a host page (such as `SpaceDetailPage`) to
 /// trigger sheet actions and flush debounced writes on navigation changes.
 class SheetTabController {
+  Object? _owner;
   Future<void> Function()? _openAddRow;
   Future<void> Function()? _openAddColumn;
   Future<void> Function()? _flushPendingWrites;
@@ -35,16 +36,20 @@ class SheetTabController {
   }
 
   void _attach({
+    required Object owner,
     required Future<void> Function() openAddRow,
     required Future<void> Function() openAddColumn,
     required Future<void> Function() flushPendingWrites,
   }) {
+    _owner = owner;
     _openAddRow = openAddRow;
     _openAddColumn = openAddColumn;
     _flushPendingWrites = flushPendingWrites;
   }
 
-  void _detach() {
+  void _detach(Object owner) {
+    if (!identical(_owner, owner)) return;
+    _owner = null;
     _openAddRow = null;
     _openAddColumn = null;
     _flushPendingWrites = null;
@@ -104,7 +109,7 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
   void didUpdateWidget(covariant SheetTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
-      oldWidget.controller?._detach();
+      oldWidget.controller?._detach(this);
       _attachController(widget.controller);
     }
     if (oldWidget.space.id != widget.space.id ||
@@ -112,6 +117,7 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
         oldWidget.transactionRepo != widget.transactionRepo) {
       final previous = _cubit;
       _cubit = _createCubit();
+      _attachController(widget.controller);
       _searchController.clear();
       unawaited(previous.close());
     } else if (oldWidget.space.currencyCode != widget.space.currencyCode ||
@@ -135,7 +141,7 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    widget.controller?._detach();
+    widget.controller?._detach(this);
     WidgetsBinding.instance.removeObserver(this);
     _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
@@ -145,6 +151,7 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
 
   void _attachController(SheetTabController? controller) {
     controller?._attach(
+      owner: this,
       openAddRow: _openAddRow,
       openAddColumn: _openAddColumn,
       flushPendingWrites: _cubit.flushPendingWrites,
@@ -209,23 +216,32 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
 
   Future<void> _openEditRow(SheetRow row) async {
     if (widget.space.isLocked || !mounted) return;
+    await _cubit.flushPendingWrites();
+    if (!mounted) return;
+    SheetRow latestRow = row;
+    for (final candidate in _cubit.state.data.rows) {
+      if (candidate.id == row.id) {
+        latestRow = candidate;
+        break;
+      }
+    }
     final result = await showEditSheetRowSheet(
       context,
       space: widget.space,
-      row: row,
+      row: latestRow,
       people: widget.people,
     );
     if (result == null || !mounted) return;
 
     if (result.deleteRequested) {
-      await _cubit.deleteRow(row.id);
+      await _cubit.deleteRow(latestRow.id);
       return;
     }
-    if (result.paymentStatus != row.paymentStatus) {
-      await _cubit.setRowPaymentStatus(row.id, result.paymentStatus);
+    if (result.paymentStatus != latestRow.paymentStatus) {
+      await _cubit.setRowPaymentStatus(latestRow.id, result.paymentStatus);
     }
-    if (result.personId != row.personId) {
-      await _cubit.linkRowPerson(row.id, result.personId);
+    if (result.personId != latestRow.personId) {
+      await _cubit.linkRowPerson(latestRow.id, result.personId);
     }
   }
 
@@ -292,6 +308,17 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
             }
           },
           child: BlocBuilder<SheetCubit, SheetState>(
+            buildWhen: (previous, current) =>
+                previous.status != current.status ||
+                previous.data != current.data ||
+                previous.totals != current.totals ||
+                previous.poolSpentMinor != current.poolSpentMinor ||
+                previous.poolAddedMinor != current.poolAddedMinor ||
+                previous.searchQuery != current.searchQuery ||
+                previous.statusFilter != current.statusFilter ||
+                previous.sortColumnId != current.sortColumnId ||
+                previous.sortAscending != current.sortAscending ||
+                previous.errorMessage != current.errorMessage,
             builder: (context, state) {
               if (state.status == SheetLoadStatus.initial ||
                   state.status == SheetLoadStatus.loading) {

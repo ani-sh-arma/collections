@@ -165,44 +165,52 @@ class SheetState extends Equatable {
       final cell = cellFor(row.id, column.id);
       if (cell == null) continue;
 
-      final text = cell.valueText;
-      if (text != null && text.toLowerCase().contains(query)) {
-        return true;
-      }
-
-      final minor = cell.valueMinor;
-      if (minor != null) {
-        final formatted = Money(minor, currencyCode)
-            .format(trimZeroDecimals: true)
-            .toLowerCase();
-        if (formatted.contains(query)) {
-          return true;
-        }
-        final digits = CurrencyInfo.of(currencyCode).decimalDigits;
-        final majorString = _formatMajorForSearch(minor, digits);
-        if (majorString.contains(query)) {
-          return true;
-        }
-      }
-
-      final number = cell.valueNumber;
-      if (number != null) {
-        final formatted = number == number.truncateToDouble()
-            ? number.toInt().toString()
-            : number.toString();
-        if (formatted.toLowerCase().contains(query)) {
-          return true;
-        }
-      }
-
-      final booleanValue = cell.valueBool;
-      if (booleanValue != null) {
-        final labels = booleanValue ? const ['yes', 'true'] : const ['no', 'false'];
-        for (final label in labels) {
-          if (label.contains(query)) {
+      switch (column.type) {
+        case SheetColumnType.text:
+        case SheetColumnType.select:
+        case SheetColumnType.date:
+          final text = cell.valueText;
+          if (text != null && text.toLowerCase().contains(query)) {
             return true;
           }
-        }
+        case SheetColumnType.currency:
+          final minor = cell.valueMinor;
+          if (minor != null) {
+            final formatted = Money(minor, currencyCode)
+                .format(trimZeroDecimals: true)
+                .toLowerCase();
+            if (formatted.contains(query)) {
+              return true;
+            }
+            final digits = CurrencyInfo.of(currencyCode).decimalDigits;
+            final majorString = _formatMajorForSearch(minor, digits);
+            if (majorString.contains(query)) {
+              return true;
+            }
+          }
+        case SheetColumnType.number:
+          final number = cell.valueNumber;
+          if (number != null) {
+            final formatted = number == number.truncateToDouble()
+                ? number.toInt().toString()
+                : number.toString();
+            if (formatted.toLowerCase().contains(query)) {
+              return true;
+            }
+          }
+        case SheetColumnType.boolean:
+          final booleanValue = cell.valueBool;
+          if (booleanValue != null) {
+            final labels =
+                booleanValue ? const ['yes', 'true'] : const ['no', 'false'];
+            for (final label in labels) {
+              if (label.contains(query)) {
+                return true;
+              }
+            }
+          }
+        case SheetColumnType.serial:
+          break;
       }
     }
 
@@ -398,7 +406,7 @@ class SheetCubit extends Cubit<SheetState> {
   final Map<String, _PendingCellEdit> _pendingEdits = {};
   final Map<String, Timer> _debounceTimers = {};
   final Map<String, Timer> _pulseTimers = {};
-  final Set<Future<void>> _inFlightCommits = {};
+  Future<void>? _writeTail;
   final Map<String, int?> _recentMinorOverrides = {};
   bool _closing = false;
 
@@ -440,6 +448,11 @@ class SheetCubit extends Cubit<SheetState> {
           for (final cell in data.cells)
             sheetCellKey(cell.rowId, cell.columnId): cell,
         });
+        _recentMinorOverrides.removeWhere(
+          (key, expectedMinor) =>
+              !_pendingEdits.containsKey(key) &&
+              cellsByKey[key]?.valueMinor == expectedMinor,
+        );
         _emitStreamState(
           state.copyWith(data: data, cellsByKey: cellsByKey),
         );
@@ -565,11 +578,12 @@ class SheetCubit extends Cubit<SheetState> {
     }
 
     for (final edit in snapshot) {
-      await _persistTextEdit(edit);
+      _enqueueSerializedWrite(() => _runPersistTextEdit(edit));
     }
 
-    if (_inFlightCommits.isNotEmpty) {
-      await Future.wait(_inFlightCommits.toList(growable: false));
+    final tail = _writeTail;
+    if (tail != null) {
+      await tail;
     }
   }
 
@@ -579,13 +593,14 @@ class SheetCubit extends Cubit<SheetState> {
     _debounceTimers.remove(key)?.cancel();
     final edit = _pendingEdits.remove(key);
     if (edit == null) {
-      if (_inFlightCommits.isNotEmpty) {
-        await Future.wait(_inFlightCommits.toList(growable: false));
+      final tail = _writeTail;
+      if (tail != null) {
+        await tail;
       }
       return;
     }
     _emitPendingCount();
-    await _persistTextEdit(edit);
+    await _enqueueSerializedWrite(() => _runPersistTextEdit(edit));
   }
 
   Future<void> _commitPendingKey(String key) async {
@@ -593,18 +608,20 @@ class SheetCubit extends Cubit<SheetState> {
     final edit = _pendingEdits.remove(key);
     if (edit == null) return;
     _emitPendingCount();
-    await _persistTextEdit(edit);
+    await _enqueueSerializedWrite(() => _runPersistTextEdit(edit));
   }
 
-  Future<void> _persistTextEdit(_PendingCellEdit edit) {
-    final future = _runPersistTextEdit(edit);
-    _inFlightCommits.add(future);
-    return future.whenComplete(() {
-      _inFlightCommits.remove(future);
-      if (_inFlightCommits.isEmpty && _pendingEdits.isEmpty) {
-        _recentMinorOverrides.clear();
+  Future<void> _enqueueSerializedWrite(Future<void> Function() action) {
+    final prev = _writeTail;
+    final next = prev == null ? action() : prev.then((_) => action());
+    final tracked = next.catchError((Object _, StackTrace __) {});
+    _writeTail = tracked;
+    tracked.whenComplete(() {
+      if (identical(_writeTail, tracked)) {
+        _writeTail = null;
       }
     });
+    return next;
   }
 
   Future<void> _runPersistTextEdit(_PendingCellEdit edit) async {
@@ -839,6 +856,7 @@ class SheetCubit extends Cubit<SheetState> {
   /// Reorders rows using `onReorderItem` semantics (`removeAt(oldIndex)` then
   /// `insert(newIndex, moved)`) after flushing pending edits.
   Future<bool> reorderRows(int oldIndex, int newIndex) async {
+    if (oldIndex == newIndex) return true;
     await flushPendingWrites();
     final orderedIds = [for (final row in state.data.rows) row.id];
     if (oldIndex < 0 || oldIndex >= orderedIds.length) {
