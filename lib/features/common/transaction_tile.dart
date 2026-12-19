@@ -92,7 +92,6 @@ class TransactionTile extends StatelessWidget {
     final tx = details.transaction;
     final isInflow =
         tx.type == TransactionType.income || tx.type == TransactionType.poolIn;
-    final signedMinor = isInflow ? tx.amountMinor : tx.amountMinor;
 
     return TactilePressable(
       onTap: onTap,
@@ -139,12 +138,19 @@ class TransactionTile extends StatelessWidget {
               ),
             ),
             const SizedBox(width: AppSpacing.md),
-            AnimatedAmount(
-              money: Money(signedMinor, tx.currencyCode),
-              showSign: isInflow,
-              trimZeroDecimals: trimZeroDecimals,
-              style: AppTypography.amountBody(palette),
-              color: _amountColor(palette),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 132),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: AnimatedAmount(
+                  money: Money(tx.amountMinor, tx.currencyCode),
+                  showSign: isInflow,
+                  trimZeroDecimals: trimZeroDecimals,
+                  style: AppTypography.amountBody(palette),
+                  color: _amountColor(palette),
+                ),
+              ),
             ),
           ],
         ),

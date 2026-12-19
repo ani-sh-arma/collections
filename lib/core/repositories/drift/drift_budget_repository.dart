@@ -139,7 +139,10 @@ class DriftBudgetRepository implements BudgetRepository {
             (t) =>
                 t.spaceId.equals(spaceId) &
                 t.deletedAt.isNull() &
-                t.type.equals(TransactionType.expense.name),
+                t.type.isIn([
+                  TransactionType.expense.name,
+                  TransactionType.poolOut.name,
+                ]),
           ))
         .get();
 

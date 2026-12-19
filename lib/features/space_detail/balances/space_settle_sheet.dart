@@ -393,7 +393,13 @@ class _SpaceSettleSheetState extends State<_SpaceSettleSheet> {
             const SizedBox(height: AppSpacing.xl),
             FilledButton(
               onPressed: (_isSaving || widget.space.isLocked) ? null : _submit,
-              child: const Text('Mark settled'),
+              child: _isSaving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('Mark settled'),
             ),
           ],
         ),

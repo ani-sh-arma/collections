@@ -70,19 +70,20 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     SpaceModule.insights,
   ];
 
-  late final SpaceRepository _spaceRepo;
-  late final TransactionRepository _transactionRepo;
-  late final SettlementRepository _settlementRepo;
-  late final PlanRepository _planRepo;
-  late final BudgetRepository _budgetRepo;
-  late final CategoryRepository _categoryRepo;
-  late final PersonRepository _personRepo;
-  late final PreferencesRepository _prefsRepo;
-  late final EventRepository _eventRepo;
+  late SpaceRepository _spaceRepo;
+  late TransactionRepository _transactionRepo;
+  late SettlementRepository _settlementRepo;
+  late PlanRepository _planRepo;
+  late BudgetRepository _budgetRepo;
+  late CategoryRepository _categoryRepo;
+  late PersonRepository _personRepo;
+  late PreferencesRepository _prefsRepo;
+  late EventRepository _eventRepo;
 
   final PageController _pageController = PageController();
   double _pageOffset = 0;
   int _activeIndex = 0;
+  SpaceModule? _activeModule;
   String _budgetMonthKey = currentMonthKey();
 
   StreamSubscription<Space?>? _spaceSub;
@@ -103,6 +104,12 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   @override
   void initState() {
     super.initState();
+    _resolveRepositories();
+    _pageController.addListener(_onPageScroll);
+    _subscribe();
+  }
+
+  void _resolveRepositories() {
     _spaceRepo = widget.spaceRepository ?? sl<SpaceRepository>();
     _transactionRepo =
         widget.transactionRepository ?? sl<TransactionRepository>();
@@ -114,9 +121,32 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     _personRepo = widget.personRepository ?? sl<PersonRepository>();
     _prefsRepo = widget.preferencesRepository ?? sl<PreferencesRepository>();
     _eventRepo = widget.eventRepository ?? sl<EventRepository>();
+  }
 
-    _pageController.addListener(_onPageScroll);
-    _subscribe();
+  @override
+  void didUpdateWidget(covariant SpaceDetailPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final reposChanged =
+        oldWidget.spaceRepository != widget.spaceRepository ||
+        oldWidget.transactionRepository != widget.transactionRepository ||
+        oldWidget.settlementRepository != widget.settlementRepository ||
+        oldWidget.planRepository != widget.planRepository ||
+        oldWidget.budgetRepository != widget.budgetRepository ||
+        oldWidget.categoryRepository != widget.categoryRepository ||
+        oldWidget.personRepository != widget.personRepository ||
+        oldWidget.preferencesRepository != widget.preferencesRepository ||
+        oldWidget.eventRepository != widget.eventRepository;
+    if (oldWidget.spaceId != widget.spaceId || reposChanged) {
+      _resolveRepositories();
+      _space = null;
+      _loadingSpace = true;
+      _spaceError = null;
+      _activeIndex = 0;
+      _pageOffset = 0;
+      _activeModule = null;
+      _nextPlanPosition = 0;
+      _subscribe();
+    }
   }
 
   @override
@@ -144,16 +174,42 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     _spaceSub = _spaceRepo.watchSpace(widget.spaceId).listen(
       (space) {
         if (!mounted) return;
+        final modules = _orderedModules(space);
+        var nextIndex = _activeIndex;
+        if (modules.isEmpty) {
+          nextIndex = 0;
+        } else if (_activeModule != null) {
+          final preserved = modules.indexOf(_activeModule!);
+          nextIndex = preserved >= 0
+              ? preserved
+              : nextIndex.clamp(0, modules.length - 1);
+        } else {
+          nextIndex = nextIndex.clamp(0, modules.length - 1);
+        }
+        final nextModule = modules.isNotEmpty ? modules[nextIndex] : null;
+        final needsPageSync = nextIndex != _activeIndex ||
+            (_pageController.hasClients &&
+                (_pageController.page?.round() ?? nextIndex) != nextIndex);
+
         setState(() {
           _space = space;
           _loadingSpace = false;
           _spaceError = null;
-          final modules = _orderedModules(space);
-          if (_activeIndex >= modules.length) {
-            _activeIndex = modules.isEmpty ? 0 : modules.length - 1;
-            _pageOffset = _activeIndex.toDouble();
+          _activeIndex = nextIndex;
+          _activeModule = nextModule;
+          if (needsPageSync) {
+            _pageOffset = nextIndex.toDouble();
           }
         });
+
+        if (needsPageSync && modules.length > 1) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_pageController.hasClients) return;
+            if ((_pageController.page?.round() ?? -1) != _activeIndex) {
+              _pageController.jumpToPage(_activeIndex);
+            }
+          });
+        }
       },
       onError: (Object error) {
         if (!mounted) return;
@@ -248,7 +304,10 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     final targetIndex = modules.indexOf(module);
     if (targetIndex < 0) return;
 
-    setState(() => _activeIndex = targetIndex);
+    setState(() {
+      _activeIndex = targetIndex;
+      _activeModule = module;
+    });
     if (_pageController.hasClients) {
       final duration = AppMotion.effective(context, AppMotion.standard);
       if (duration == Duration.zero) {
@@ -655,7 +714,10 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                     controller: _pageController,
                     itemCount: modules.length,
                     onPageChanged: (index) {
-                      setState(() => _activeIndex = index);
+                      setState(() {
+                        _activeIndex = index;
+                        _activeModule = modules[index];
+                      });
                     },
                     itemBuilder: (context, index) => _buildModuleBody(
                       space,

@@ -228,7 +228,8 @@ class DriftPlanRepository implements PlanRepository {
         .customSelect(
           'SELECT plan_item_id, COALESCE(SUM(amount_minor), 0) AS actual_minor '
           'FROM transactions '
-          'WHERE space_id = ? AND deleted_at IS NULL AND plan_item_id IS NOT NULL '
+          "WHERE space_id = ? AND deleted_at IS NULL AND plan_item_id IS NOT NULL "
+          "AND type IN ('expense', 'poolOut') "
           'GROUP BY plan_item_id',
           variables: [Variable.withString(spaceId)],
           readsFrom: {_db.transactions},

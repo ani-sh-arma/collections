@@ -59,7 +59,14 @@ class _BalancesTabState extends State<BalancesTab> {
   bool _loadedDirect = false;
   bool _loadedSettlements = false;
   bool _loadedTransactions = false;
-  Object? _error;
+  final Map<String, Object?> _streamErrors = <String, Object?>{};
+
+  Object? get _error {
+    for (final err in _streamErrors.values) {
+      if (err != null) return err;
+    }
+    return null;
+  }
 
   bool _simplified = true;
   final Set<String> _confirmedTransferKeys = <String>{};
@@ -93,7 +100,7 @@ class _BalancesTabState extends State<BalancesTab> {
       _loadedDirect = false;
       _loadedSettlements = false;
       _loadedTransactions = false;
-      _error = null;
+      _streamErrors.clear();
       _subscribe();
     }
   }
@@ -130,10 +137,10 @@ class _BalancesTabState extends State<BalancesTab> {
         setState(() {
           _balances = items;
           _loadedBalances = true;
-          _error = null;
+          _streamErrors.remove('balances');
         });
       },
-      onError: _handleStreamError,
+      onError: (Object error) => _handleStreamError('balances', error),
     );
 
     _simplifiedSub =
@@ -143,10 +150,10 @@ class _BalancesTabState extends State<BalancesTab> {
         setState(() {
           _simplifiedTransfers = items;
           _loadedSimplified = true;
-          _error = null;
+          _streamErrors.remove('simplified');
         });
       },
-      onError: _handleStreamError,
+      onError: (Object error) => _handleStreamError('simplified', error),
     );
 
     _directSub = widget.settlementRepo.watchDirectTransfers(spaceId).listen(
@@ -155,10 +162,10 @@ class _BalancesTabState extends State<BalancesTab> {
         setState(() {
           _directTransfers = items;
           _loadedDirect = true;
-          _error = null;
+          _streamErrors.remove('direct');
         });
       },
-      onError: _handleStreamError,
+      onError: (Object error) => _handleStreamError('direct', error),
     );
 
     _settlementsSub =
@@ -169,11 +176,11 @@ class _BalancesTabState extends State<BalancesTab> {
         setState(() {
           _settlements = items;
           _loadedSettlements = true;
-          _error = null;
+          _streamErrors.remove('settlements');
           _dismissedSettlementIds.removeWhere((id) => !activeIds.contains(id));
         });
       },
-      onError: _handleStreamError,
+      onError: (Object error) => _handleStreamError('settlements', error),
     );
 
     _txSub = widget.transactionRepo.watchSpaceTransactions(spaceId).listen(
@@ -193,17 +200,17 @@ class _BalancesTabState extends State<BalancesTab> {
           _poolCollectedMinor = collected;
           _poolSpentMinor = spent;
           _loadedTransactions = true;
-          _error = null;
+          _streamErrors.remove('transactions');
         });
       },
-      onError: _handleStreamError,
+      onError: (Object error) => _handleStreamError('transactions', error),
     );
   }
 
-  void _handleStreamError(Object error) {
+  void _handleStreamError(String streamKey, Object error) {
     if (!mounted) return;
     setState(() {
-      _error = error;
+      _streamErrors[streamKey] = error;
     });
   }
 
@@ -246,6 +253,7 @@ class _BalancesTabState extends State<BalancesTab> {
       transfers: activeTransfers,
       peopleById: widget.peopleById,
       simplified: _simplified,
+      selfPersonId: widget.selfPersonId,
       poolCollectedMinor: _poolCollectedMinor,
       poolSpentMinor: _poolSpentMinor,
       trimZeroDecimals: widget.trimZeroDecimals,
@@ -364,7 +372,7 @@ class _BalancesTabState extends State<BalancesTab> {
             _loadedDirect = false;
             _loadedSettlements = false;
             _loadedTransactions = false;
-            _error = null;
+            _streamErrors.clear();
           });
           _subscribe();
         },
@@ -914,10 +922,17 @@ class _TransferRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
-              AnimatedAmount(
-                money: Money(transfer.amountMinor, currencyCode),
-                trimZeroDecimals: trimZeroDecimals,
-                style: AppTypography.amountBody(palette),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 120),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: AnimatedAmount(
+                    money: Money(transfer.amountMinor, currencyCode),
+                    trimZeroDecimals: trimZeroDecimals,
+                    style: AppTypography.amountBody(palette),
+                  ),
+                ),
               ),
             ],
           ),
@@ -1089,12 +1104,19 @@ class _MemberBalanceRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: AppSpacing.md),
-          AnimatedAmount(
-            money: Money(net, currencyCode),
-            showSign: true,
-            trimZeroDecimals: trimZeroDecimals,
-            style: AppTypography.amountBody(palette),
-            color: amountColor,
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 128),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: AnimatedAmount(
+                money: Money(net, currencyCode),
+                showSign: true,
+                trimZeroDecimals: trimZeroDecimals,
+                style: AppTypography.amountBody(palette),
+                color: amountColor,
+              ),
+            ),
           ),
         ],
       ),
@@ -1175,10 +1197,17 @@ class _SettlementHistoryRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: AppSpacing.md),
-          AnimatedAmount(
-            money: Money(settlement.amountMinor, currencyCode),
-            trimZeroDecimals: trimZeroDecimals,
-            style: AppTypography.amountBody(palette),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 124),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: AnimatedAmount(
+                money: Money(settlement.amountMinor, currencyCode),
+                trimZeroDecimals: trimZeroDecimals,
+                style: AppTypography.amountBody(palette),
+              ),
+            ),
           ),
         ],
       ),
