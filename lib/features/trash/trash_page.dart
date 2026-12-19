@@ -50,6 +50,7 @@ class _TrashPageState extends State<TrashPage> {
   bool _loadedTrashedSpaces = false;
   bool _loadedTrashedTransactions = false;
   bool _isEmptying = false;
+  bool _confirmingDialog = false;
 
   final Map<String, Object?> _streamErrors = {};
   final Set<String> _busyIds = {};
@@ -246,12 +247,18 @@ class _TrashPageState extends State<TrashPage> {
   }
 
   Future<void> _deleteSpaceForever(Space space) async {
-    if (_isEmptying || _busyIds.contains(space.id)) return;
-    final confirmed = await _confirmPermanentDelete(
-      title: 'Delete space forever?',
-      message:
-          'Permanently delete "${space.title}" and all its entries? This cannot be undone.',
-    );
+    if (_isEmptying || _confirmingDialog || _busyIds.contains(space.id)) return;
+    _confirmingDialog = true;
+    final bool confirmed;
+    try {
+      confirmed = await _confirmPermanentDelete(
+        title: 'Delete space forever?',
+        message:
+            'Permanently delete "${space.title}" and all its entries? This cannot be undone.',
+      );
+    } finally {
+      _confirmingDialog = false;
+    }
     if (!confirmed || !mounted) return;
 
     await _runItemAction(space.id, () async {
@@ -290,11 +297,17 @@ class _TrashPageState extends State<TrashPage> {
   }
 
   Future<void> _deleteTransactionForever(LedgerTransaction tx) async {
-    if (_isEmptying || _busyIds.contains(tx.id)) return;
-    final confirmed = await _confirmPermanentDelete(
-      title: 'Delete entry forever?',
-      message: 'Permanently delete "${tx.title}"? This cannot be undone.',
-    );
+    if (_isEmptying || _confirmingDialog || _busyIds.contains(tx.id)) return;
+    _confirmingDialog = true;
+    final bool confirmed;
+    try {
+      confirmed = await _confirmPermanentDelete(
+        title: 'Delete entry forever?',
+        message: 'Permanently delete "${tx.title}"? This cannot be undone.',
+      );
+    } finally {
+      _confirmingDialog = false;
+    }
     if (!confirmed || !mounted) return;
 
     await _runItemAction(tx.id, () async {

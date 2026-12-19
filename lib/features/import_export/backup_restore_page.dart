@@ -959,8 +959,12 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
                           foregroundColor: Colors.white,
                         )
                       : null,
-                  child: Text(
-                    isReplace ? 'Replace all data' : 'Merge backup',
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      isReplace ? 'Replace all data' : 'Merge backup',
+                      maxLines: 1,
+                    ),
                   ),
                 ),
               ),

@@ -8,6 +8,7 @@ import 'package:collections/core/repositories/backup_repository.dart';
 import 'package:collections/core/repositories/drift/drift_repo_helpers.dart';
 import 'package:collections/core/sync/device_identity_provider.dart';
 import 'package:drift/drift.dart';
+import 'package:drift/native.dart' show SqliteException;
 import 'package:uuid/uuid.dart';
 
 /// Drift-backed implementation of [BackupRepository] for full and per-space
@@ -95,13 +96,29 @@ class DriftBackupRepository implements BackupRepository {
                 ))
                 .get();
 
-    final planItemRows =
+    final activePlanItemRows =
         activeSpaceIds.isEmpty
             ? const <PlanItemDbRow>[]
             : await (_db.select(_db.planItems)..where(
                   (t) => t.deletedAt.isNull() & t.spaceId.isIn(spaceIdList),
                 ))
                 .get();
+
+    // Include any soft-deleted plan items still referenced by active
+    // transactions so restoring the snapshot never leaves dangling FKs.
+    final exportedPlanItemIds = {for (final row in activePlanItemRows) row.id};
+    final missingPlanItemIds = {
+      for (final tx in txRows)
+        if (tx.planItemId != null && !exportedPlanItemIds.contains(tx.planItemId))
+          tx.planItemId!,
+    };
+    final tombstonedReferencedPlanItems =
+        missingPlanItemIds.isEmpty
+            ? const <PlanItemDbRow>[]
+            : await (_db.select(_db.planItems)
+                  ..where((t) => t.id.isIn(missingPlanItemIds.toList())))
+                .get();
+    final planItemRows = [...activePlanItemRows, ...tombstonedReferencedPlanItems];
 
     final budgetRows =
         activeSpaceIds.isEmpty
@@ -140,53 +157,69 @@ class DriftBackupRepository implements BackupRepository {
                 ))
                 .get();
 
+    final referencedPeopleIds = <String>{
+      for (final m in memberRows) m.personId,
+      for (final p in paymentRows) p.personId,
+      for (final s in splitRows) s.personId,
+      for (final s in settlementRows) s.fromPersonId,
+      for (final s in settlementRows) s.toPersonId,
+      for (final item in planItemRows)
+        if (item.ownerPersonId != null) item.ownerPersonId!,
+      for (final row in sheetRowRows)
+        if (row.personId != null) row.personId!,
+    };
+    final referencedCategoryIds = <String>{
+      for (final tx in txRows)
+        if (tx.categoryId != null) tx.categoryId!,
+      for (final item in planItemRows)
+        if (item.categoryId != null) item.categoryId!,
+      for (final budget in budgetRows)
+        if (budget.categoryId != null) budget.categoryId!,
+    };
+
     final List<PersonDbRow> peopleRows;
     final List<CategoryDbRow> categoryRows;
     if (filterSet == null) {
-      peopleRows =
+      final activePeople =
           await (_db.select(_db.people)..where((t) => t.deletedAt.isNull()))
               .get();
-      categoryRows =
+      final activePeopleIds = {for (final p in activePeople) p.id};
+      final missingPeopleIds = referencedPeopleIds.difference(activePeopleIds);
+      final tombstonedPeople =
+          missingPeopleIds.isEmpty
+              ? const <PersonDbRow>[]
+              : await (_db.select(_db.people)
+                    ..where((t) => t.id.isIn(missingPeopleIds.toList())))
+                  .get();
+      peopleRows = [...activePeople, ...tombstonedPeople];
+
+      final activeCategories =
           await (_db.select(_db.categories)..where((t) => t.deletedAt.isNull()))
               .get();
+      final activeCategoryIds = {for (final c in activeCategories) c.id};
+      final missingCategoryIds = referencedCategoryIds.difference(
+        activeCategoryIds,
+      );
+      final tombstonedCategories =
+          missingCategoryIds.isEmpty
+              ? const <CategoryDbRow>[]
+              : await (_db.select(_db.categories)
+                    ..where((t) => t.id.isIn(missingCategoryIds.toList())))
+                  .get();
+      categoryRows = [...activeCategories, ...tombstonedCategories];
     } else {
-      final referencedPeopleIds = <String>{
-        for (final m in memberRows) m.personId,
-        for (final p in paymentRows) p.personId,
-        for (final s in splitRows) s.personId,
-        for (final s in settlementRows) s.fromPersonId,
-        for (final s in settlementRows) s.toPersonId,
-        for (final item in planItemRows)
-          if (item.ownerPersonId != null) item.ownerPersonId!,
-        for (final row in sheetRowRows)
-          if (row.personId != null) row.personId!,
-      };
       peopleRows =
           referencedPeopleIds.isEmpty
               ? const <PersonDbRow>[]
-              : await (_db.select(_db.people)..where(
-                    (t) =>
-                        t.deletedAt.isNull() &
-                        t.id.isIn(referencedPeopleIds.toList()),
-                  ))
+              : await (_db.select(_db.people)
+                    ..where((t) => t.id.isIn(referencedPeopleIds.toList())))
                   .get();
 
-      final referencedCategoryIds = <String>{
-        for (final tx in txRows)
-          if (tx.categoryId != null) tx.categoryId!,
-        for (final item in planItemRows)
-          if (item.categoryId != null) item.categoryId!,
-        for (final budget in budgetRows)
-          if (budget.categoryId != null) budget.categoryId!,
-      };
       categoryRows =
           referencedCategoryIds.isEmpty
               ? const <CategoryDbRow>[]
-              : await (_db.select(_db.categories)..where(
-                    (t) =>
-                        t.deletedAt.isNull() &
-                        t.id.isIn(referencedCategoryIds.toList()),
-                  ))
+              : await (_db.select(_db.categories)
+                    ..where((t) => t.id.isIn(referencedCategoryIds.toList())))
                   .get();
     }
 
@@ -292,12 +325,16 @@ class DriftBackupRepository implements BackupRepository {
 
         for (final person in snapshot.people) {
           final isActiveSelf = person.isSelf && person.sync.deletedAt == null;
-          if (mode == BackupImportMode.merge &&
-              isActiveSelf &&
-              localSelf != null &&
-              person.id != localSelf.id) {
-            personIdMap[person.id] = localSelf.id;
-            continue;
+          if (mode == BackupImportMode.merge && localSelf != null) {
+            // Never overwrite the active local self row with a deleted or
+            // demoted incoming record sharing the same ID.
+            if (person.id == localSelf.id && !isActiveSelf) {
+              continue;
+            }
+            if (isActiveSelf && person.id != localSelf.id) {
+              personIdMap[person.id] = localSelf.id;
+              continue;
+            }
           }
 
           final effectiveIsSelf =
@@ -335,9 +372,18 @@ class DriftBackupRepository implements BackupRepository {
           }
         }
 
+        final importedEffectiveSpaces = <Space>[];
         for (final space in snapshot.spaces) {
           final isActiveDefault =
               space.isDefaultPersonal && space.sync.deletedAt == null;
+          // Never overwrite the active local default Personal space with a
+          // deleted or demoted incoming record sharing the same ID.
+          if (mode == BackupImportMode.merge &&
+              localDefaultPersonal != null &&
+              space.id == localDefaultPersonal.id &&
+              !isActiveDefault) {
+            continue;
+          }
           if (isActiveDefault && chosenDefaultPersonalId == null) {
             chosenDefaultPersonalId = space.id;
           }
@@ -348,6 +394,7 @@ class DriftBackupRepository implements BackupRepository {
                   ? space
                   : space.copyWith(isDefaultPersonal: effectiveIsDefault);
 
+          importedEffectiveSpaces.add(effectiveSpace);
           await _db
               .into(_db.spaces)
               .insertOnConflictUpdate(_spaceToCompanion(effectiveSpace));
@@ -356,12 +403,8 @@ class DriftBackupRepository implements BackupRepository {
         // In replaceAll (or if snapshot lacked self / default personal /
         // default categories), ensure baseline seed invariants exist.
         await seedInitialData(_db, nowMs: now);
-        final resolvedSelf =
-            await (_db.select(_db.people)..where(
-                  (t) => t.isSelf.equals(true) & t.deletedAt.isNull(),
-                ))
-                .getSingle();
-        final resolvedSelfId = resolvedSelf.id;
+        final resolvedSelfId = await _ensureActiveSelfId(now);
+        await _ensureActiveDefaultPersonalSpace(now);
 
         // 4. SpaceMembers (handle UNIQUE(space_id, person_id) cleanly)
         for (final member in snapshot.spaceMembers) {
@@ -371,8 +414,9 @@ class DriftBackupRepository implements BackupRepository {
           await _upsertSpaceMember(remapped);
         }
 
-        // Ensure self is a member of every active non-personal imported space.
-        for (final space in snapshot.spaces) {
+        // Ensure self is an active member of every active non-default imported
+        // space (including demoted foreign personal spaces).
+        for (final space in importedEffectiveSpaces) {
           if (space.sync.deletedAt != null || space.isDefaultPersonal) {
             continue;
           }
@@ -403,6 +447,18 @@ class DriftBackupRepository implements BackupRepository {
                     syncStatus: const Value('pending'),
                     createdAt: space.sync.createdAt,
                     updatedAt: space.sync.updatedAt,
+                  ),
+                );
+          } else if (existingMembership.deletedAt != null) {
+            await (_db.update(_db.spaceMembers)
+                  ..where((t) => t.id.equals(existingMembership.id)))
+                .write(
+                  SpaceMembersCompanion(
+                    role: const Value('owner'),
+                    deletedAt: const Value(null),
+                    version: Value(existingMembership.version + 1),
+                    syncStatus: const Value('pending'),
+                    updatedAt: Value(now),
                   ),
                 );
           }
@@ -505,11 +561,108 @@ class DriftBackupRepository implements BackupRepository {
           sourceVersion: sourceVersion,
         );
       });
+    } on SqliteException catch (e) {
+      throw DomainValidationException(
+        'Backup contains invalid or incomplete references: ${e.message}',
+      );
     } finally {
       if (mode == BackupImportMode.replaceAll) {
         await _db.customStatement('PRAGMA foreign_keys = ON;');
       }
     }
+  }
+
+  Future<String> _ensureActiveSelfId(int now) async {
+    final activeSelf =
+        await (_db.select(_db.people)..where(
+              (t) => t.isSelf.equals(true) & t.deletedAt.isNull(),
+            ))
+            .getSingleOrNull();
+    if (activeSelf != null) return activeSelf.id;
+
+    final canonical =
+        await (_db.select(_db.people)
+              ..where((t) => t.id.equals(selfPersonId)))
+            .getSingleOrNull();
+    if (canonical != null) {
+      await (_db.update(_db.people)..where((t) => t.id.equals(selfPersonId)))
+          .write(
+            PeopleCompanion(
+              isSelf: const Value(true),
+              deletedAt: const Value(null),
+              updatedAt: Value(now),
+            ),
+          );
+      return selfPersonId;
+    }
+
+    final id = _uuid.v4();
+    await _db
+        .into(_db.people)
+        .insert(
+          PeopleCompanion.insert(
+            id: id,
+            name: 'You',
+            avatarColorKey: const Value('cobalt'),
+            isSelf: const Value(true),
+            version: const Value(1),
+            syncStatus: const Value('pending'),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
+    return id;
+  }
+
+  Future<void> _ensureActiveDefaultPersonalSpace(int now) async {
+    final activeDefault =
+        await (_db.select(_db.spaces)..where(
+              (t) => t.isDefaultPersonal.equals(true) & t.deletedAt.isNull(),
+            ))
+            .getSingleOrNull();
+    if (activeDefault != null) return;
+
+    final canonical =
+        await (_db.select(_db.spaces)
+              ..where((t) => t.id.equals(defaultPersonalSpaceId)))
+            .getSingleOrNull();
+    if (canonical != null) {
+      await (_db.update(_db.spaces)
+            ..where((t) => t.id.equals(defaultPersonalSpaceId)))
+          .write(
+            SpacesCompanion(
+              isDefaultPersonal: const Value(true),
+              deletedAt: const Value(null),
+              updatedAt: Value(now),
+            ),
+          );
+      return;
+    }
+
+    await _db
+        .into(_db.spaces)
+        .insert(
+          SpacesCompanion.insert(
+            id: _uuid.v4(),
+            title: 'Personal',
+            description: '',
+            kind: SpaceKind.personal.name,
+            currencyCode: const Value('INR'),
+            iconKey: const Value('wallet'),
+            colorKey: const Value('cobalt'),
+            date: now,
+            enabledModules: jsonEncode([
+              SpaceModule.activity.name,
+              SpaceModule.budgets.name,
+              SpaceModule.insights.name,
+            ]),
+            isDefaultPersonal: const Value(true),
+            version: const Value(1),
+            syncStatus: const Value('pending'),
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
   }
 
   Future<void> _clearAllDomainTables() async {
@@ -526,6 +679,8 @@ class DriftBackupRepository implements BackupRepository {
     await _db.delete(_db.spaces).go();
     await _db.delete(_db.categories).go();
     await _db.delete(_db.people).go();
+    await _db.delete(_db.syncOutbox).go();
+    await _db.delete(_db.syncState).go();
   }
 
   Future<void> _upsertSpaceMember(SpaceMember member) async {
@@ -537,11 +692,27 @@ class DriftBackupRepository implements BackupRepository {
             ))
             .getSingleOrNull();
     if (existingByPair != null) {
+      final existingActive = existingByPair.deletedAt == null;
+      final incomingActive = member.sync.deletedAt == null;
+      // Never let a soft-deleted duplicate overwrite an active membership.
+      if (existingActive && !incomingActive) {
+        return;
+      }
+      final preserveOwner =
+          existingActive &&
+          existingByPair.role == MemberRole.owner.name &&
+          member.role != MemberRole.owner;
+      final effectiveRole =
+          preserveOwner ? existingByPair.role : member.role.name;
+      final effectiveUpdatedAt =
+          member.sync.updatedAt >= existingByPair.updatedAt
+              ? member.sync.updatedAt
+              : existingByPair.updatedAt;
       await (_db.update(_db.spaceMembers)
             ..where((t) => t.id.equals(existingByPair.id)))
           .write(
             SpaceMembersCompanion(
-              role: Value(member.role.name),
+              role: Value(effectiveRole),
               joinedAt: Value(member.joinedAtMs),
               version: Value(member.sync.version),
               syncStatus: Value(member.sync.syncStatus.name),
@@ -550,7 +721,7 @@ class DriftBackupRepository implements BackupRepository {
               remoteId: Value(member.sync.remoteId),
               deletedAt: Value(member.sync.deletedAt),
               createdAt: Value(member.sync.createdAt),
-              updatedAt: Value(member.sync.updatedAt),
+              updatedAt: Value(effectiveUpdatedAt),
             ),
           );
       return;

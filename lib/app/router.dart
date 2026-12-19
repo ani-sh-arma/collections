@@ -51,7 +51,7 @@ class AppRouter {
         );
       case AppRoutes.spaceDetail:
         final args = settings.arguments;
-        if (args is String) {
+        if (args is String && args.isNotEmpty) {
           return SharedAxisRoute<void>(
             settings: settings,
             direction: SharedAxisDirection.horizontal,
@@ -61,7 +61,7 @@ class AppRouter {
         return _notFoundRoute(settings);
       case AppRoutes.personDetail:
         final args = settings.arguments;
-        if (args is String) {
+        if (args is String && args.isNotEmpty) {
           return SharedAxisRoute<void>(
             settings: settings,
             direction: SharedAxisDirection.horizontal,

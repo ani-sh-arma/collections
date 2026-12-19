@@ -95,12 +95,13 @@ class _CategoriesPageState extends State<CategoriesPage> {
     SegmentOption(value: _CategoryFilter.both, label: 'Both'),
   ];
 
-  late final CategoryRepository _categoryRepo;
+  late CategoryRepository _categoryRepo;
   StreamSubscription<List<Category>>? _categoriesSub;
 
   List<Category> _categories = const [];
   _CategoryFilter _filter = _CategoryFilter.all;
   bool _loading = true;
+  bool _confirmingDelete = false;
   String? _loadError;
 
   @override
@@ -108,6 +109,17 @@ class _CategoriesPageState extends State<CategoriesPage> {
     super.initState();
     _categoryRepo = widget.categoryRepository ?? sl<CategoryRepository>();
     _subscribe();
+  }
+
+  @override
+  void didUpdateWidget(covariant CategoriesPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.categoryRepository != widget.categoryRepository) {
+      _categoryRepo = widget.categoryRepository ?? sl<CategoryRepository>();
+      _loading = true;
+      _loadError = null;
+      _subscribe();
+    }
   }
 
   void _subscribe() {
@@ -166,29 +178,36 @@ class _CategoriesPageState extends State<CategoriesPage> {
   }
 
   Future<void> _confirmDelete(Category category) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Delete category'),
-        content: Text(
-          'Delete "${category.name}"? Existing transactions keep their recorded details.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
+    if (_confirmingDelete) return;
+    _confirmingDelete = true;
+    final bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Delete category'),
+          content: Text(
+            'Delete "${category.name}"? Existing transactions keep their recorded details.',
           ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: context.palette.outflow,
-              foregroundColor: Colors.white,
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
             ),
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: context.palette.outflow,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _confirmingDelete = false;
+    }
 
     if (confirmed != true || !mounted) return;
 

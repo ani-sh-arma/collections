@@ -173,7 +173,7 @@ class CsvExporter {
       case SheetColumnType.number:
         if (cell == null) return '';
         final number = cell.valueNumber;
-        if (number != null) {
+        if (number != null && number.isFinite) {
           if (trimZeroDecimals && number == number.roundToDouble()) {
             return number.toInt().toString();
           }
@@ -221,17 +221,17 @@ class CsvExporter {
     if (payments.isEmpty) return '';
     if (payments.length == 1) {
       final p = payments.first;
-      return personNames[p.personId] ?? p.personId;
+      return personNames[p.personId] ?? 'Deleted person';
     }
     return [
       for (final p in payments)
-        '${personNames[p.personId] ?? p.personId} '
+        '${personNames[p.personId] ?? 'Deleted person'} '
             '(${Money(p.amountMinor, currencyCode).format(trimZeroDecimals: trimZeroDecimals)})',
     ].join('; ');
   }
 
   static String _formatIsoDate(int epochMs) {
-    final dt = DateTime.fromMillisecondsSinceEpoch(epochMs, isUtc: true);
+    final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
     return _formatDateTimeIso(dt);
   }
 

@@ -52,6 +52,34 @@ class CurrencyInfo extends Equatable {
     defaultLocale: 'ja_JP',
   );
 
+  static const CurrencyInfo aed = CurrencyInfo(
+    code: 'AED',
+    symbol: 'AED ',
+    decimalDigits: 2,
+    defaultLocale: 'en_AE',
+  );
+
+  static const CurrencyInfo sgd = CurrencyInfo(
+    code: 'SGD',
+    symbol: r'S$',
+    decimalDigits: 2,
+    defaultLocale: 'en_SG',
+  );
+
+  static const CurrencyInfo aud = CurrencyInfo(
+    code: 'AUD',
+    symbol: r'A$',
+    decimalDigits: 2,
+    defaultLocale: 'en_AU',
+  );
+
+  static const CurrencyInfo cad = CurrencyInfo(
+    code: 'CAD',
+    symbol: r'CA$',
+    decimalDigits: 2,
+    defaultLocale: 'en_CA',
+  );
+
   /// Resolves [CurrencyInfo] for a given currency [code], falling back to a
   /// generic 2-decimal descriptor if unknown.
   factory CurrencyInfo.of(String code) {
@@ -67,6 +95,14 @@ class CurrencyInfo extends Equatable {
         return gbp;
       case 'JPY':
         return jpy;
+      case 'AED':
+        return aed;
+      case 'SGD':
+        return sgd;
+      case 'AUD':
+        return aud;
+      case 'CAD':
+        return cad;
       default:
         return CurrencyInfo(
           code: upper,

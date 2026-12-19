@@ -1055,4 +1055,178 @@ void main() {
       expect(remaining.map((f) => f.fileName).toList(), ['b3.json', 'b2.json']);
     });
   });
+
+  group('Phase 6 review regressions', () {
+    test(
+      'exportSnapshot includes soft-deleted referenced category, person, and plan item so replaceAll restores cleanly',
+      () async {
+        final seed = buildRichV2Snapshot();
+        await repo.importSnapshot(seed, mode: BackupImportMode.replaceAll);
+
+        // Soft-delete referenced category, person, and plan item.
+        await db.customStatement(
+          "UPDATE categories SET deleted_at = $fixedNow WHERE id = 'cat_custom_food'",
+        );
+        await db.customStatement(
+          "UPDATE people SET deleted_at = $fixedNow WHERE id = 'person_bob'",
+        );
+        await db.customStatement(
+          "UPDATE plan_items SET deleted_at = $fixedNow WHERE id = 'plan_villa'",
+        );
+
+        final exported = await repo.exportSnapshot();
+        expect(
+          exported.categories.any(
+            (c) => c.id == 'cat_custom_food' && c.sync.deletedAt == fixedNow,
+          ),
+          isTrue,
+        );
+        expect(
+          exported.people.any(
+            (p) => p.id == 'person_bob' && p.sync.deletedAt == fixedNow,
+          ),
+          isTrue,
+        );
+        expect(
+          exported.planItems.any(
+            (i) => i.id == 'plan_villa' && i.sync.deletedAt == fixedNow,
+          ),
+          isTrue,
+        );
+
+        // Restore into a fresh DB via replaceAll — PRAGMA foreign_key_check must pass!
+        final targetDb = AppDatabase(NativeDatabase.memory());
+        addTearDown(targetDb.close);
+        final targetRepo = DriftBackupRepository(
+          targetDb,
+          InMemoryDeviceIdentityProvider(deviceId: 'device_restore'),
+        );
+        final summary = await targetRepo.importSnapshot(
+          exported,
+          mode: BackupImportMode.replaceAll,
+        );
+        expect(summary.transactionsCount, 2);
+      },
+    );
+
+    test(
+      'importSnapshot protects localSelf and default Personal space from tombstoned incoming rows',
+      () async {
+        // Trigger initial seed.
+        await repo.exportSnapshot();
+
+        final tombstonedIncoming = ExportSnapshot(
+          exportedAtMs: fixedNow,
+          people: [
+            Person(
+              id: selfPersonId,
+              name: 'Deleted Self',
+              isSelf: true,
+              sync: SyncMetadata(
+                version: 2,
+                syncStatus: SyncStatus.pending,
+                createdAt: fixedNow,
+                updatedAt: fixedNow,
+                deletedAt: fixedNow,
+              ),
+            ),
+          ],
+          spaces: [
+            Space(
+              id: defaultPersonalSpaceId,
+              title: 'Deleted Personal',
+              kind: SpaceKind.personal,
+              dateMs: fixedNow,
+              isDefaultPersonal: true,
+              sync: SyncMetadata(
+                version: 2,
+                syncStatus: SyncStatus.pending,
+                createdAt: fixedNow,
+                updatedAt: fixedNow,
+                deletedAt: fixedNow,
+              ),
+            ),
+          ],
+        );
+
+        // Merge must not overwrite active localSelf or localDefaultPersonal.
+        await repo.importSnapshot(
+          tombstonedIncoming,
+          mode: BackupImportMode.merge,
+        );
+        final afterMerge = await repo.exportSnapshot();
+        expect(
+          afterMerge.people.singleWhere((p) => p.id == selfPersonId).sync.deletedAt,
+          isNull,
+        );
+        expect(
+          afterMerge.spaces
+              .singleWhere((s) => s.id == defaultPersonalSpaceId)
+              .sync
+              .deletedAt,
+          isNull,
+        );
+
+        // ReplaceAll with tombstoned self must still ensure an active self + default Personal.
+        await repo.importSnapshot(
+          tombstonedIncoming,
+          mode: BackupImportMode.replaceAll,
+        );
+        final afterReplace = await repo.exportSnapshot();
+        expect(
+          afterReplace.people.where((p) => p.isSelf && p.sync.deletedAt == null),
+          hasLength(1),
+        );
+        expect(
+          afterReplace.spaces.where(
+            (s) => s.isDefaultPersonal && s.sync.deletedAt == null,
+          ),
+          hasLength(1),
+        );
+      },
+    );
+
+    test('CsvExporter falls back to Deleted person when payer is missing', () {
+      final space = Space(
+        id: 's_csv',
+        title: 'Trip',
+        kind: SpaceKind.split,
+        currencyCode: 'INR',
+        dateMs: fixedNow,
+        sync: meta(),
+      );
+      final tx = LedgerTransaction(
+        id: 'tx_del',
+        spaceId: 's_csv',
+        title: 'Cab',
+        type: TransactionType.expense,
+        amountMinor: 50000,
+        splitMode: SplitMode.equal,
+        occurredAtMs: fixedNow,
+        sync: meta(),
+      );
+      final csv = CsvExporter.exportActivityToCsv(
+        space: space,
+        transactions: [
+          TransactionWithDetails(
+            transaction: tx,
+            payments: [
+              TransactionPayment(
+                id: 'pay_missing',
+                transactionId: 'tx_del',
+                personId: 'deleted-uuid-123',
+                amountMinor: 50000,
+                sync: meta(),
+              ),
+            ],
+            splits: const [],
+          ),
+        ],
+        categoriesById: const {},
+        personNames: const {},
+      );
+      expect(csv, contains('Deleted person'));
+      expect(csv, isNot(contains('deleted-uuid-123')));
+    });
+  });
 }
