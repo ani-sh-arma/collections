@@ -377,7 +377,7 @@ class _EditSheetRowSheetState extends State<_EditSheetRowSheet> {
       builder: (dialogContext) => AlertDialog(
         title: const Text('Delete row?'),
         content: Text(
-          'Remove row ${widget.row.position + 1} and all of its entries?',
+          'Remove row ${widget.row.position} and all of its entries?',
         ),
         actions: [
           TextButton(
@@ -430,7 +430,7 @@ class _EditSheetRowSheetState extends State<_EditSheetRowSheet> {
               children: [
                 Expanded(
                   child: Text(
-                    'Edit row ${widget.row.position + 1}',
+                    'Edit row ${widget.row.position}',
                     style: theme.textTheme.titleLarge,
                   ),
                 ),
