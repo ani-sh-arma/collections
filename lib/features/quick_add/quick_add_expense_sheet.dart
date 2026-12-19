@@ -397,7 +397,11 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
     if (!matchesUnlocked &&
         !matchesLockedExisting &&
         !(_isEditing && !_didLoadExistingSpace)) {
-      if (unlocked.any((s) => s.id == defaultPersonalSpaceId)) {
+      if (_isEditing && nextSpaceId != null) {
+        // Space may have been locked or archived while editing; keep it pinned
+        // and reload its latest state instead of silently switching spaces.
+        unawaited(_loadExistingSpaceFallback(nextSpaceId));
+      } else if (unlocked.any((s) => s.id == defaultPersonalSpaceId)) {
         nextSpaceId = defaultPersonalSpaceId;
       } else if (unlocked.isNotEmpty) {
         nextSpaceId = unlocked.first.id;
@@ -865,8 +869,10 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
         if (sumExactOrAdj > totalMinor) {
           allocatedBarValue = sumExactOrAdj;
           targetBarValue = totalMinor;
-          final over = sumExactOrAdj - totalMinor;
-          barStatusLabel = 'Over by ${Money(over, _currencyCode).format()}';
+      final trimZeroDecimals = _prefsRepo.getTrimZeroDecimals();
+      final over = sumExactOrAdj - totalMinor;
+      barStatusLabel =
+          'Over by ${Money(over, _currencyCode).format(trimZeroDecimals: trimZeroDecimals)}';
         } else if (!result.isValid) {
           allocatedBarValue = sumExactOrAdj.clamp(0, totalMinor);
           targetBarValue = totalMinor;
@@ -1262,6 +1268,12 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
       final txId = existing?.transaction.id ?? _uuid.v4();
       final noteText = _noteController.text.trim();
 
+      final preservedPlanItemId = existing != null
+          ? (space.id == existing.transaction.spaceId
+              ? existing.transaction.planItemId
+              : null)
+          : widget.initialPlanItemId;
+
       final transaction = LedgerTransaction(
         id: txId,
         spaceId: space.id,
@@ -1273,8 +1285,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
         paymentMethod: _paymentMethod,
         splitMode: effectiveMode,
         categoryId: _selectedCategoryId,
-        planItemId:
-            existing?.transaction.planItemId ?? widget.initialPlanItemId,
+        planItemId: preservedPlanItemId,
         occurredAtMs: _occurredAtMs,
         sync: existing?.transaction.sync ?? SyncMetadata.initial(nowMs: now),
       );
@@ -1337,7 +1348,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
         payments: payments,
         splits: splits,
       );
-      await _prefsRepo.setLastUsedSpaceId(space.id);
+      if (!space.isArchived) {
+        await _prefsRepo.setLastUsedSpaceId(space.id);
+      }
       await AppHaptics.medium();
 
       if (!mounted) return;
@@ -1721,7 +1734,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
           borderRadius: AppRadii.pillBorder,
         ),
         child: Text(
-          '= ${Money(eval.amountMinor!, _currencyCode).format()}',
+          '= ${Money(eval.amountMinor!, _currencyCode).format(trimZeroDecimals: _prefsRepo.getTrimZeroDecimals())}',
           style: AppTypography.amountSmall(palette).copyWith(
             color: palette.accent,
             fontWeight: FontWeight.w600,
@@ -2073,7 +2086,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                 ],
                 const SizedBox(height: AppSpacing.xs),
                 Text(
-                  'Paid ${Money(paymentState.sumMinor, _currencyCode).format()} of ${Money(totalMinor, _currencyCode).format()}',
+                  'Paid ${Money(paymentState.sumMinor, _currencyCode).format(trimZeroDecimals: _prefsRepo.getTrimZeroDecimals())} of ${Money(totalMinor, _currencyCode).format(trimZeroDecimals: _prefsRepo.getTrimZeroDecimals())}',
                   textAlign: TextAlign.end,
                   style: AppTypography.amountSmall(palette).copyWith(
                     color: paymentState.isValid
@@ -2221,12 +2234,17 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
             width: 78,
             child: Align(
               alignment: Alignment.centerRight,
-              child: AnimatedAmount(
-                money: Money(allocatedMinor, _currencyCode),
-                style: AppTypography.amountSmall(palette).copyWith(
-                  color: _splitMode == SplitMode.equal && !isIncluded
-                      ? palette.inkMuted
-                      : palette.inkPrimary,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: AnimatedAmount(
+                  money: Money(allocatedMinor, _currencyCode),
+                  trimZeroDecimals: _prefsRepo.getTrimZeroDecimals(),
+                  style: AppTypography.amountSmall(palette).copyWith(
+                    color: _splitMode == SplitMode.equal && !isIncluded
+                        ? palette.inkMuted
+                        : palette.inkPrimary,
+                  ),
                 ),
               ),
             ),

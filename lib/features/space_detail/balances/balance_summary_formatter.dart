@@ -1,3 +1,4 @@
+import 'package:collections/core/database/seed.dart' as seed show selfPersonId;
 import 'package:collections/core/domain/domain.dart';
 import 'package:collections/core/models/v2_models.dart';
 
@@ -9,6 +10,7 @@ String formatSpaceBalancesSummary({
   required List<DebtTransfer> transfers,
   required Map<String, Person> peopleById,
   required bool simplified,
+  String selfPersonId = seed.selfPersonId,
   int poolCollectedMinor = 0,
   int poolSpentMinor = 0,
   bool trimZeroDecimals = true,
@@ -16,7 +18,11 @@ String formatSpaceBalancesSummary({
   final currency = space.currencyCode;
   String fmt(int minor) =>
       Money(minor, currency).format(trimZeroDecimals: trimZeroDecimals);
-  String nameOf(String personId) => peopleById[personId]?.name ?? 'Member';
+  String nameOf(String personId) {
+    final name = peopleById[personId]?.name;
+    if (name != null && name.isNotEmpty) return name;
+    return personId == selfPersonId ? 'You' : 'Member';
+  }
 
   final lines = <String>[space.title];
 
@@ -60,7 +66,7 @@ String formatSpaceBalancesSummary({
     for (final transfer in transfers) {
       final fromName = nameOf(transfer.fromPersonId);
       final toPerson = peopleById[transfer.toPersonId];
-      final toName = toPerson?.name ?? 'Member';
+      final toName = nameOf(transfer.toPersonId);
       final upi = toPerson?.upiId?.trim() ?? '';
       final upiSuffix = upi.isNotEmpty ? ' ($upi)' : '';
       lines.add(

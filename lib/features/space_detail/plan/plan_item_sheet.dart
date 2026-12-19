@@ -625,7 +625,7 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
             ],
             const SizedBox(height: AppSpacing.xl),
             FilledButton(
-              onPressed: _saving ? null : _save,
+              onPressed: (_saving || widget.space.isLocked) ? null : _save,
               child: Text(_saving ? 'Saving...' : 'Save item'),
             ),
           ],

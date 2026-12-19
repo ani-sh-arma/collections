@@ -154,6 +154,13 @@ class _PlanTabState extends State<PlanTab> {
       _showSnackBar('Unlock this space to edit plan items.');
       return;
     }
+    var nextPosition = 0;
+    for (final entry in _items) {
+      final candidate = entry.item.position + 1;
+      if (candidate > nextPosition) {
+        nextPosition = candidate;
+      }
+    }
     await showPlanItemSheet(
       context,
       space: widget.space,
@@ -161,7 +168,7 @@ class _PlanTabState extends State<PlanTab> {
       categories: widget.categoriesById.values.toList(growable: false),
       members: widget.members,
       planRepo: widget.planRepo,
-      nextPosition: _items.length,
+      nextPosition: nextPosition,
       trimZeroDecimals: widget.trimZeroDecimals,
     );
   }
@@ -188,9 +195,13 @@ class _PlanTabState extends State<PlanTab> {
     final moved = reordered.removeAt(oldIndex);
     reordered.insert(newIndex, moved);
     final orderedIds = [for (final entry in reordered) entry.item.id];
+    final dismissedEntries = [
+      for (final entry in _items)
+        if (_dismissedIds.contains(entry.item.id)) entry,
+    ];
 
     setState(() {
-      _items = reordered;
+      _items = [...reordered, ...dismissedEntries];
     });
 
     try {
@@ -834,7 +845,9 @@ class _PlanItemCard extends StatelessWidget {
     final isCancelled = item.status == PlanItemStatus.cancelled;
     final varianceMinor = entry.varianceMinor;
     final isUnderOrEven = varianceMinor >= 0;
-    final varianceLabel = isUnderOrEven
+    final varianceLabel = varianceMinor == 0 && entry.actualMinor > 0
+        ? 'On budget'
+        : isUnderOrEven
         ? '${Money(varianceMinor, currencyCode).format(trimZeroDecimals: trimZeroDecimals)} under'
         : '${Money(-varianceMinor, currencyCode).format(trimZeroDecimals: trimZeroDecimals)} over';
 
@@ -907,11 +920,15 @@ class _PlanItemCard extends StatelessWidget {
                                         size: 18,
                                       ),
                                       const SizedBox(width: AppSpacing.xs),
-                                      Text(
-                                        owner!.name,
-                                        style: theme.textTheme.bodySmall
-                                            ?.copyWith(
-                                          color: palette.inkSecondary,
+                                      Flexible(
+                                        child: Text(
+                                          owner!.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: theme.textTheme.bodySmall
+                                              ?.copyWith(
+                                            color: palette.inkSecondary,
+                                          ),
                                         ),
                                       ),
                                     ],

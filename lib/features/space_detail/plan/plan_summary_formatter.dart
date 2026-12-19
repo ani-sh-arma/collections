@@ -37,7 +37,9 @@ String formatSpacePlanSummary({
   String formatMoney(int minor) =>
       Money(minor, currency).format(trimZeroDecimals: trimZeroDecimals);
 
-  final varianceText = varianceMinor >= 0
+  final varianceText = varianceMinor == 0
+      ? 'On budget'
+      : varianceMinor > 0
       ? '${formatMoney(varianceMinor)} under'
       : '${formatMoney(-varianceMinor)} over';
 
