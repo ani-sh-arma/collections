@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:collections/app/router.dart';
 import 'package:collections/app/theme_cubit.dart';
 import 'package:collections/core/di/service_locator.dart';
 import 'package:collections/core/domain/domain.dart';
@@ -77,12 +78,12 @@ class _SettingsPageState extends State<SettingsPage> {
     SegmentOption(value: ThemeMode.dark, label: 'Dark'),
   ];
 
-  late final PreferencesRepository _prefsRepo;
-  late final PersonRepository _personRepo;
-  late final CategoryRepository _categoryRepo;
-  late final SpaceRepository _spaceRepo;
-  late final TransactionRepository _transactionRepo;
-  late final SyncEngine _syncEngine;
+  late PreferencesRepository _prefsRepo;
+  late PersonRepository _personRepo;
+  late CategoryRepository _categoryRepo;
+  late SpaceRepository _spaceRepo;
+  late TransactionRepository _transactionRepo;
+  late SyncEngine _syncEngine;
 
   StreamSubscription<List<Person>>? _peopleSub;
   StreamSubscription<List<Category>>? _categoriesSub;
@@ -101,6 +102,13 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _resolveDependencies();
+    _currencyCode = _prefsRepo.getDefaultCurrencyCode().toUpperCase();
+    _trimZeroDecimals = _prefsRepo.getTrimZeroDecimals();
+    _subscribe();
+  }
+
+  void _resolveDependencies() {
     _prefsRepo = widget.preferencesRepository ?? sl<PreferencesRepository>();
     _personRepo = widget.personRepository ?? sl<PersonRepository>();
     _categoryRepo = widget.categoryRepository ?? sl<CategoryRepository>();
@@ -111,9 +119,14 @@ class _SettingsPageState extends State<SettingsPage> {
         (sl.isRegistered<SyncEngine>()
             ? sl<SyncEngine>()
             : const NoOpSyncEngine());
+  }
 
-    _currencyCode = _prefsRepo.getDefaultCurrencyCode().toUpperCase();
-    _trimZeroDecimals = _prefsRepo.getTrimZeroDecimals();
+  void _subscribe() {
+    _peopleSub?.cancel();
+    _categoriesSub?.cancel();
+    _trashedSpacesSub?.cancel();
+    _trashedTransactionsSub?.cancel();
+    _syncStatusSub?.cancel();
 
     _peopleSub = _personRepo.watchPeople().listen(
       (people) {
@@ -156,6 +169,24 @@ class _SettingsPageState extends State<SettingsPage> {
       },
       onError: (_) {},
     );
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final depsChanged =
+        oldWidget.preferencesRepository != widget.preferencesRepository ||
+        oldWidget.personRepository != widget.personRepository ||
+        oldWidget.categoryRepository != widget.categoryRepository ||
+        oldWidget.spaceRepository != widget.spaceRepository ||
+        oldWidget.transactionRepository != widget.transactionRepository ||
+        oldWidget.syncEngine != widget.syncEngine;
+    if (depsChanged) {
+      _resolveDependencies();
+      _currencyCode = _prefsRepo.getDefaultCurrencyCode().toUpperCase();
+      _trimZeroDecimals = _prefsRepo.getTrimZeroDecimals();
+      _subscribe();
+    }
   }
 
   @override
@@ -248,7 +279,7 @@ class _SettingsPageState extends State<SettingsPage> {
       widget.onOpenBackupRestore!();
       return;
     }
-    Navigator.of(context).pushNamed('/backup-restore');
+    Navigator.of(context).pushNamed(AppRoutes.backupRestore);
   }
 
   void _openTrash() {
@@ -256,7 +287,7 @@ class _SettingsPageState extends State<SettingsPage> {
       widget.onOpenTrash!();
       return;
     }
-    Navigator.of(context).pushNamed('/trash');
+    Navigator.of(context).pushNamed(AppRoutes.trash);
   }
 
   @override
@@ -264,7 +295,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
     final themeMode = context.watch<ThemeCubit>().state;
-    final formattedSample = Money(125000, _currencyCode).format(
+    final formattedSample = Money.fromMajor(1250, _currencyCode).format(
       trimZeroDecimals: _trimZeroDecimals,
     );
     final upi = _self?.upiId?.trim() ?? '';
@@ -414,6 +445,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 title: 'Trash',
                 subtitle: 'Restore or permanently remove deleted items',
                 badgeCount: _trashedTotal,
+                badgeKey: const ValueKey('trash_count_badge'),
                 onTap: _openTrash,
               ),
             ],
@@ -565,6 +597,7 @@ class _SettingsNavRow extends StatelessWidget {
   final String? subtitle;
   final String? trailingText;
   final int badgeCount;
+  final Key? badgeKey;
   final VoidCallback onTap;
 
   const _SettingsNavRow({
@@ -573,6 +606,7 @@ class _SettingsNavRow extends StatelessWidget {
     this.subtitle,
     this.trailingText,
     this.badgeCount = 0,
+    this.badgeKey,
     required this.onTap,
   });
 
@@ -618,7 +652,7 @@ class _SettingsNavRow extends StatelessWidget {
             if (badgeCount > 0) ...[
               const SizedBox(width: AppSpacing.sm),
               Container(
-                key: const ValueKey('trash_count_badge'),
+                key: badgeKey,
                 padding: const EdgeInsets.symmetric(
                   horizontal: AppSpacing.sm,
                   vertical: 2,
@@ -742,7 +776,7 @@ class _CurrencyPickerRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
-    final sample = Money(125000, option.code).format(
+    final sample = Money.fromMajor(1250, option.code).format(
       trimZeroDecimals: trimZeroDecimals,
     );
 

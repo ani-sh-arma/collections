@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 
+import 'package:collections/core/domain/exceptions.dart';
 import 'package:equatable/equatable.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
@@ -36,7 +37,10 @@ String generateBackupFileName({
 }) {
   final timestamp = DateFormat('yyyy-MM-dd_HH-mm-ss').format(DateTime.now());
   final safePrefix = sanitizeFileSlug(prefix, fallback: 'collections_backup');
-  final cleanExt = extension.trim().replaceFirst(RegExp(r'^\.+'), '');
+  final cleanExt = extension
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'[^a-z0-9]+'), '');
   final resolvedExt = cleanExt.isEmpty ? 'json' : cleanExt;
   return '${safePrefix}_$timestamp.$resolvedExt';
 }
@@ -63,9 +67,16 @@ Future<LocalBackupFileInfo> saveLocalBackup(
   final dir = await _resolveBackupsDirectory(
     directoryOverride: directoryOverride,
   );
-  final resolvedName =
+  final candidateName =
       fileName != null && fileName.trim().isNotEmpty
           ? p.basename(fileName.trim())
+          : '';
+  final resolvedName =
+      candidateName.isNotEmpty &&
+              candidateName != '.' &&
+              candidateName != '..' &&
+              candidateName != p.separator
+          ? candidateName
           : generateBackupFileName();
   final file = File(p.join(dir.path, resolvedName));
   await file.writeAsString(jsonContent);
@@ -138,8 +149,16 @@ Future<int> cleanupOldBackups({
 }
 
 /// Reads the full UTF-8 text contents of the file at [path].
-Future<String> readTextFile(String path) {
-  return File(path).readAsString();
+Future<String> readTextFile(String path) async {
+  try {
+    return await File(path).readAsString();
+  } on FileSystemException catch (e) {
+    throw DomainValidationException('Could not read backup file: ${e.message}');
+  } on FormatException {
+    throw const DomainValidationException(
+      'Backup file is not valid UTF-8 text.',
+    );
+  }
 }
 
 /// Opens the platform file picker for a `.json` backup file and returns its
@@ -158,11 +177,17 @@ Future<String?> pickJsonBackupFile() async {
   final picked = result.files.single;
   final bytes = picked.bytes;
   if (bytes != null) {
-    return utf8.decode(bytes);
+    try {
+      return utf8.decode(bytes);
+    } on FormatException {
+      throw const DomainValidationException(
+        'Backup file is not valid UTF-8 text.',
+      );
+    }
   }
   final path = picked.path;
   if (path != null) {
-    return File(path).readAsString();
+    return readTextFile(path);
   }
   return null;
 }
@@ -176,9 +201,17 @@ Future<void> shareTextFile({
   String? subject,
   Rect? sharePositionOrigin,
 }) async {
-  final tempDir = await getTemporaryDirectory();
-  final safeName = p.basename(fileName.trim());
-  final file = File(p.join(tempDir.path, safeName));
+  final tempRoot = await getTemporaryDirectory();
+  final shareDir = await tempRoot.createTemp('collections_share_');
+  final candidate = p.basename(fileName.trim());
+  final safeName =
+      candidate.isNotEmpty &&
+              candidate != '.' &&
+              candidate != '..' &&
+              candidate != p.separator
+          ? candidate
+          : generateBackupFileName();
+  final file = File(p.join(shareDir.path, safeName));
   await file.writeAsString(content);
   try {
     await SharePlus.instance.share(
@@ -191,8 +224,8 @@ Future<void> shareTextFile({
     );
   } finally {
     try {
-      if (await file.exists()) {
-        await file.delete();
+      if (await shareDir.exists()) {
+        await shareDir.delete(recursive: true);
       }
     } catch (_) {
       // OS share target may have already removed or locked the temp file.

@@ -10,14 +10,18 @@ void main() {
       expect(CurrencyInfo.of('GBP').symbol, '£');
       expect(CurrencyInfo.of('JPY').decimalDigits, 0);
       expect(CurrencyInfo.of('JPY').symbol, '¥');
+      expect(CurrencyInfo.of('AED').symbol, 'AED ');
+      expect(CurrencyInfo.of('SGD').symbol, r'S$');
+      expect(CurrencyInfo.of('AUD').symbol, r'A$');
+      expect(CurrencyInfo.of('CAD').symbol, r'CA$');
     });
 
     test('falls back cleanly for unknown currency codes', () {
-      final aud = CurrencyInfo.of('aud');
-      expect(aud.code, 'AUD');
-      expect(aud.symbol, 'AUD ');
-      expect(aud.decimalDigits, 2);
-      expect(aud.defaultLocale, 'en_US');
+      final chf = CurrencyInfo.of('chf');
+      expect(chf.code, 'CHF');
+      expect(chf.symbol, 'CHF ');
+      expect(chf.decimalDigits, 2);
+      expect(chf.defaultLocale, 'en_US');
     });
   });
 
@@ -98,7 +102,8 @@ void main() {
       expect(Money.fromMajor(-50, 'USD').format(), r'-$50');
       expect(Money.fromMajor(1250, 'GBP').format(), '£1,250');
       expect(Money.fromMajor(1250, 'JPY').format(), '¥1,250');
-      expect(Money.fromMajor(1250, 'AUD').format(), 'AUD 1,250');
+      expect(Money.fromMajor(1250, 'AUD').format(), r'A$1,250');
+      expect(Money.fromMajor(1250, 'CHF').format(), 'CHF 1,250');
 
       final eur = Money.fromMajor(-1250.5, 'EUR').format();
       expect(eur.startsWith('-'), isTrue);

@@ -346,11 +346,14 @@ ParsedBackup _parseLegacyV1Backup(Map<String, Object?> root) {
       final double? valueNumber;
       if (isCurrency) {
         valueMinor =
-            rawNumber != null ? (rawNumber * 100).round() : rawMinor;
+            rawNumber != null && rawNumber.isFinite
+                ? (rawNumber * 100).round()
+                : rawMinor;
         valueNumber = null;
       } else {
         valueMinor = null;
-        valueNumber = rawNumber;
+        valueNumber =
+            rawNumber != null && rawNumber.isFinite ? rawNumber : null;
       }
 
       final timestamps = rowTimestampsById[rowId] ?? (createdAt, updatedAt);
