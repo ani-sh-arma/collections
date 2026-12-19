@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:collections/core/di/service_locator.dart';
 import 'package:collections/core/models/v2_models.dart';
+import 'package:collections/core/repositories/backup_repository.dart';
 import 'package:collections/core/repositories/repositories.dart';
+import 'package:collections/core/utils/csv_exporter.dart';
+import 'package:collections/core/utils/share_file_utils.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/common/date_labels.dart';
 import 'package:collections/features/common/enum_labels.dart';
@@ -17,7 +21,16 @@ import '../insights/insights_tab.dart';
 import '../plan/plan.dart';
 import '../sheet/sheet.dart';
 
-enum _SpaceMenuAction { edit, addColumn, addToPool, spendFromPool, pin, archive }
+enum _SpaceMenuAction {
+  edit,
+  addColumn,
+  addToPool,
+  spendFromPool,
+  exportCsv,
+  exportSpaceJson,
+  pin,
+  archive,
+}
 
 /// Unified detail host page that renders a [Space]'s enabled modules.
 class SpaceDetailPage extends StatefulWidget {
@@ -31,6 +44,14 @@ class SpaceDetailPage extends StatefulWidget {
   final PersonRepository? personRepository;
   final PreferencesRepository? preferencesRepository;
   final SheetRepository? sheetRepository;
+  final BackupRepository? backupRepository;
+  final Future<void> Function({
+    required String content,
+    required String fileName,
+    String? text,
+    String? subject,
+    Rect? sharePositionOrigin,
+  })? shareFile;
 
   const SpaceDetailPage({
     super.key,
@@ -44,6 +65,8 @@ class SpaceDetailPage extends StatefulWidget {
     this.personRepository,
     this.preferencesRepository,
     this.sheetRepository,
+    this.backupRepository,
+    this.shareFile,
   });
 
   @override
@@ -87,7 +110,16 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   late PersonRepository _personRepo;
   late PreferencesRepository _prefsRepo;
   late SheetRepository _sheetRepo;
+  BackupRepository? _backupRepo;
+  late Future<void> Function({
+    required String content,
+    required String fileName,
+    String? text,
+    String? subject,
+    Rect? sharePositionOrigin,
+  }) _shareFile;
 
+  final GlobalKey _menuButtonKey = GlobalKey();
   final PageController _pageController = PageController();
   final SheetTabController _sheetTabController = SheetTabController();
   double _pageOffset = 0;
@@ -104,6 +136,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   Space? _space;
   bool _loadingSpace = true;
   bool _togglingLock = false;
+  bool _exporting = false;
   Object? _spaceError;
   Map<String, Category> _categoriesById = const {};
   Map<String, Person> _peopleById = const {};
@@ -131,11 +164,18 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     _personRepo = widget.personRepository ?? sl<PersonRepository>();
     _prefsRepo = widget.preferencesRepository ?? sl<PreferencesRepository>();
     _sheetRepo = widget.sheetRepository ?? sl<SheetRepository>();
+    _backupRepo =
+        widget.backupRepository ??
+        (sl.isRegistered<BackupRepository>() ? sl<BackupRepository>() : null);
+    _shareFile = widget.shareFile ?? shareTextFile;
   }
 
   @override
   void didUpdateWidget(covariant SpaceDetailPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final exportDepsChanged =
+        oldWidget.backupRepository != widget.backupRepository ||
+        oldWidget.shareFile != widget.shareFile;
     final reposChanged =
         oldWidget.spaceRepository != widget.spaceRepository ||
         oldWidget.transactionRepository != widget.transactionRepository ||
@@ -146,6 +186,12 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
         oldWidget.personRepository != widget.personRepository ||
         oldWidget.preferencesRepository != widget.preferencesRepository ||
         oldWidget.sheetRepository != widget.sheetRepository;
+    if (exportDepsChanged && !reposChanged && oldWidget.spaceId == widget.spaceId) {
+      _backupRepo =
+          widget.backupRepository ??
+          (sl.isRegistered<BackupRepository>() ? sl<BackupRepository>() : null);
+      _shareFile = widget.shareFile ?? shareTextFile;
+    }
     if (oldWidget.spaceId != widget.spaceId || reposChanged) {
       _resolveRepositories();
       _space = null;
@@ -394,7 +440,116 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     );
   }
 
-  Future<void> _handleMenuAction(Space space, _SpaceMenuAction action) async {
+  Rect? _menuShareOrigin() {
+    final renderObject = _menuButtonKey.currentContext?.findRenderObject();
+    if (renderObject is RenderBox && renderObject.hasSize) {
+      return renderObject.localToGlobal(Offset.zero) & renderObject.size;
+    }
+    return null;
+  }
+
+  Future<void> _exportCsv(Space space, SpaceModule activeModule) async {
+    if (_exporting) return;
+    final origin = _menuShareOrigin();
+    _exporting = true;
+    try {
+      final slug = sanitizeFileSlug(space.title, fallback: 'space');
+      final trimZeroDecimals = _prefsRepo.getTrimZeroDecimals();
+      if (activeModule == SpaceModule.sheet) {
+        await _sheetTabController.flushPendingWrites();
+        if (!mounted) return;
+        final data = await _sheetRepo.watchSheet(space.id).first;
+        if (!mounted) return;
+        final csv = CsvExporter.exportSheetToCsv(
+          space: space,
+          data: data,
+          peopleById: _peopleById,
+          trimZeroDecimals: trimZeroDecimals,
+        );
+        final fileName = generateBackupFileName(
+          prefix: '${slug}_sheet',
+          extension: 'csv',
+        );
+        await _shareFile(
+          content: csv,
+          fileName: fileName,
+          subject: '${space.title} sheet',
+          sharePositionOrigin: origin,
+        );
+      } else if (activeModule == SpaceModule.activity) {
+        final transactions =
+            await _transactionRepo.watchSpaceTransactions(space.id).first;
+        if (!mounted) return;
+        final csv = CsvExporter.exportActivityToCsv(
+          space: space,
+          transactions: transactions,
+          categoriesById: _categoriesById,
+          personNames: _personNames,
+          trimZeroDecimals: trimZeroDecimals,
+        );
+        final fileName = generateBackupFileName(
+          prefix: '${slug}_activity',
+          extension: 'csv',
+        );
+        await _shareFile(
+          content: csv,
+          fileName: fileName,
+          subject: '${space.title} activity',
+          sharePositionOrigin: origin,
+        );
+      }
+      if (!mounted) return;
+      AppHaptics.selection();
+    } catch (_) {
+      _showSnackBar('Could not export CSV.');
+    } finally {
+      _exporting = false;
+    }
+  }
+
+  Future<void> _exportSpaceJson(Space space, SpaceModule activeModule) async {
+    if (_exporting) return;
+    final backupRepo =
+        _backupRepo ??
+        (sl.isRegistered<BackupRepository>() ? sl<BackupRepository>() : null);
+    if (backupRepo == null) {
+      _showSnackBar('Backup export is unavailable.');
+      return;
+    }
+    final origin = _menuShareOrigin();
+    _exporting = true;
+    try {
+      if (activeModule == SpaceModule.sheet) {
+        await _sheetTabController.flushPendingWrites();
+        if (!mounted) return;
+      }
+      final snapshot = await backupRepo.exportSnapshot(spaceIds: [space.id]);
+      if (!mounted) return;
+      final json = const JsonEncoder.withIndent('  ').convert(snapshot.toJson());
+      final fileName = generateBackupFileName(
+        prefix: sanitizeFileSlug(space.title, fallback: 'space'),
+        extension: 'json',
+      );
+      await _shareFile(
+        content: json,
+        fileName: fileName,
+        subject: '${space.title} backup',
+        sharePositionOrigin: origin,
+      );
+      if (!mounted) return;
+      AppHaptics.selection();
+    } catch (_) {
+      _showSnackBar('Could not export space JSON.');
+    } finally {
+      _exporting = false;
+    }
+  }
+
+  Future<void> _handleMenuAction(
+    Space space,
+    SpaceModule activeModule,
+    _SpaceMenuAction action,
+  ) async {
     switch (action) {
       case _SpaceMenuAction.edit:
         await showCreateSpaceSheet(
@@ -416,6 +571,10 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           space: space,
           initialType: TransactionType.poolOut,
         );
+      case _SpaceMenuAction.exportCsv:
+        await _exportCsv(space, activeModule);
+      case _SpaceMenuAction.exportSpaceJson:
+        await _exportSpaceJson(space, activeModule);
       case _SpaceMenuAction.pin:
         AppHaptics.selection();
         try {
@@ -645,8 +804,10 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
             ),
           ),
           PopupMenuButton<_SpaceMenuAction>(
+            key: _menuButtonKey,
             tooltip: 'Space options',
-            onSelected: (action) => _handleMenuAction(space, action),
+            onSelected: (action) =>
+                _handleMenuAction(space, activeModule, action),
             itemBuilder: (context) => [
               const PopupMenuItem(
                 value: _SpaceMenuAction.edit,
@@ -667,6 +828,16 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                   child: Text('Spend from pool'),
                 ),
               ],
+              if (activeModule == SpaceModule.sheet ||
+                  activeModule == SpaceModule.activity)
+                const PopupMenuItem(
+                  value: _SpaceMenuAction.exportCsv,
+                  child: Text('Export CSV'),
+                ),
+              const PopupMenuItem(
+                value: _SpaceMenuAction.exportSpaceJson,
+                child: Text('Export space JSON'),
+              ),
               PopupMenuItem(
                 value: _SpaceMenuAction.pin,
                 child: Text(space.isPinned ? 'Unpin' : 'Pin'),

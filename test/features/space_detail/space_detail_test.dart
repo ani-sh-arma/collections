@@ -1,9 +1,12 @@
+import 'dart:convert';
+
 import 'package:collections/core/database/database.dart';
 import 'package:collections/core/database/drift_device_identity_provider.dart';
 import 'package:collections/core/database/drift_sync_outbox_writer.dart';
 import 'package:collections/core/database/seed.dart'
     show defaultPersonalSpaceId, selfPersonId;
 import 'package:collections/core/models/v2_models.dart';
+import 'package:collections/core/repositories/drift/drift_backup_repository.dart';
 import 'package:collections/core/repositories/drift/drift_budget_repository.dart';
 import 'package:collections/core/repositories/drift/drift_category_repository.dart';
 import 'package:collections/core/repositories/drift/drift_person_repository.dart';
@@ -35,6 +38,7 @@ void main() {
   late DriftCategoryRepository categoryRepo;
   late DriftPersonRepository personRepo;
   late DriftSheetRepository sheetRepo;
+  late DriftBackupRepository backupRepo;
   late InMemoryPreferencesRepository prefsRepo;
 
   setUp(() async {
@@ -49,6 +53,7 @@ void main() {
     categoryRepo = DriftCategoryRepository(db, outbox, deviceId);
     personRepo = DriftPersonRepository(db, outbox, deviceId);
     sheetRepo = DriftSheetRepository(db, outbox, deviceId);
+    backupRepo = DriftBackupRepository(db, deviceId);
     prefsRepo = InMemoryPreferencesRepository(defaultCurrencyCode: 'INR');
 
     // Trigger onCreate + initial seed (self, default categories, Personal space).
@@ -642,6 +647,208 @@ void main() {
           findsOneWidget,
         );
         expect(find.byTooltip('Add row'), findsNothing);
+
+        expect(tester.takeException(), isNull);
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'Activity tab Export CSV produces RFC-4180 CSV with recorded transactions',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        await addExpense(
+          id: 'tx_export_1',
+          spaceId: defaultPersonalSpaceId,
+          title: 'Coffee, "Latte"',
+          amountMinor: 45000, // ₹450
+          categoryId: 'cat_food',
+          occurredAtMs: now,
+        );
+
+        String? capturedContent;
+        String? capturedFileName;
+        Rect? capturedOrigin;
+
+        await tester.pumpWidget(
+          wrap(
+            SpaceDetailPage(
+              spaceId: defaultPersonalSpaceId,
+              spaceRepository: spaceRepo,
+              transactionRepository: txRepo,
+              settlementRepository: settlementRepo,
+              planRepository: planRepo,
+              budgetRepository: budgetRepo,
+              categoryRepository: categoryRepo,
+              personRepository: personRepo,
+              preferencesRepository: prefsRepo,
+              sheetRepository: sheetRepo,
+              backupRepository: backupRepo,
+              shareFile: ({
+                required content,
+                required fileName,
+                text,
+                subject,
+                sharePositionOrigin,
+              }) async {
+                capturedContent = content;
+                capturedFileName = fileName;
+                capturedOrigin = sharePositionOrigin;
+              },
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Personal'));
+        await pumpUntilFound(tester, find.text('Coffee, "Latte"'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Space options'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Export CSV'));
+        await drainAsync(tester, 200);
+
+        expect(capturedFileName, endsWith('.csv'));
+        expect(capturedOrigin, isNotNull);
+        expect(capturedContent, isNotNull);
+        expect(capturedContent!, contains('Date,Title,Type,Category,Amount'));
+        expect(capturedContent!, contains('"Coffee, ""Latte"""'));
+        expect(capturedContent!, contains('₹450'));
+
+        expect(tester.takeException(), isNull);
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'Collection space Sheet tab exports CSV and single-space v2 JSON',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final sync = SyncMetadata.initial(nowMs: now);
+
+        final otherSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_other_excluded',
+            title: 'Excluded space',
+            description: '',
+            kind: SpaceKind.personal,
+            iconKey: 'wallet',
+            colorKey: 'slate',
+            dateMs: now,
+            currencyCode: 'INR',
+            enabledModules: SpaceKind.personal.defaultModules,
+            sync: sync,
+          ),
+        );
+
+        final collectionSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_collection_export',
+            title: 'Diwali Fund',
+            description: 'Building collection',
+            kind: SpaceKind.collection,
+            iconKey: 'groups',
+            colorKey: 'cobalt',
+            dateMs: now,
+            currencyCode: 'INR',
+            enabledModules: const {SpaceModule.sheet, SpaceModule.activity},
+            sync: sync,
+          ),
+        );
+        await sheetRepo.createDefaultColumnsAndRows(
+          collectionSpace.id,
+          rowCount: 2,
+        );
+        final sheetData = await tester.runAsync(
+          () => sheetRepo.watchSheet(collectionSpace.id).first,
+        );
+        expect(sheetData, isNotNull);
+        final roomCol = sheetData!.columns.firstWhere((c) => c.key == 'room');
+        final amountCol = sheetData.columns.firstWhere((c) => c.key == 'amount');
+        final firstRow = sheetData.rows.first;
+        await tester.runAsync(
+          () => sheetRepo.upsertCell(
+            rowId: firstRow.id,
+            columnId: roomCol.id,
+            valueText: 'B-204',
+          ),
+        );
+        await tester.runAsync(
+          () => sheetRepo.upsertCell(
+            rowId: firstRow.id,
+            columnId: amountCol.id,
+            valueMinor: 75000, // ₹750
+          ),
+        );
+
+        final shares = <({String fileName, String content})>[];
+        await tester.pumpWidget(
+          wrap(
+            SpaceDetailPage(
+              spaceId: collectionSpace.id,
+              spaceRepository: spaceRepo,
+              transactionRepository: txRepo,
+              settlementRepository: settlementRepo,
+              planRepository: planRepo,
+              budgetRepository: budgetRepo,
+              categoryRepository: categoryRepo,
+              personRepository: personRepo,
+              preferencesRepository: prefsRepo,
+              sheetRepository: sheetRepo,
+              backupRepository: backupRepo,
+              shareFile: ({
+                required content,
+                required fileName,
+                text,
+                subject,
+                sharePositionOrigin,
+              }) async {
+                shares.add((fileName: fileName, content: content));
+              },
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Diwali Fund'));
+        await pumpUntilFound(tester, find.byType(SheetTable));
+        await tester.pumpAndSettle();
+
+        // Export sheet CSV.
+        await tester.tap(find.byTooltip('Space options'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Export CSV'));
+        await drainAsync(tester, 200);
+
+        expect(shares.length, 1);
+        expect(shares[0].fileName, endsWith('.csv'));
+        expect(shares[0].content, contains('Room'));
+        expect(shares[0].content, contains('B-204'));
+        expect(shares[0].content, contains('₹750'));
+
+        // Export single-space JSON.
+        await tester.tap(find.byTooltip('Space options'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Export space JSON'));
+        for (var i = 0; i < 30 && shares.length < 2; i++) {
+          await drainAsync(tester, 50);
+        }
+
+        expect(
+          find.text('Could not export space JSON.'),
+          findsNothing,
+        );
+        expect(shares.length, 2);
+        expect(shares[1].fileName, endsWith('.json'));
+        final decoded = jsonDecode(shares[1].content) as Map<String, Object?>;
+        expect(decoded['schemaVersion'], 2);
+        final exportedSpaces =
+            (decoded['spaces'] as List<Object?>).cast<Map<String, Object?>>();
+        expect(exportedSpaces.length, 1);
+        expect(exportedSpaces.single['id'], collectionSpace.id);
+        expect(
+          exportedSpaces.any((s) => s['id'] == otherSpace.id),
+          isFalse,
+        );
 
         expect(tester.takeException(), isNull);
         await disposeWidgetTree(tester);
