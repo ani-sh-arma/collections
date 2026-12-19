@@ -96,6 +96,7 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
   bool get _isEditing => widget.existing != null;
   bool get _isLocked => widget.space.isLocked;
   bool get _isSerialColumn => widget.existing?.type == SheetColumnType.serial;
+  bool get _isTypeLocked => _isSerialColumn || (widget.existing?.isFixed ?? false);
   bool get _canDelete =>
       _isEditing && !(widget.existing?.isFixed ?? true) && !_isLocked;
 
@@ -142,7 +143,7 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
   }
 
   void _selectType(SheetColumnType nextType) {
-    if (_isLocked || _isSerialColumn || nextType == _type) return;
+    if (_isLocked || _isTypeLocked || nextType == _type) return;
     unawaited(AppHaptics.selection());
     setState(() {
       _type = nextType;
@@ -341,7 +342,7 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
               ),
             ),
             const SizedBox(height: AppSpacing.sm),
-            if (_isSerialColumn)
+            if (_isTypeLocked)
               Container(
                 padding: const EdgeInsets.symmetric(
                   horizontal: AppSpacing.md,
@@ -355,14 +356,18 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
                 child: Row(
                   children: [
                     Icon(
-                      Icons.pin_outlined,
+                      _isSerialColumn
+                          ? Icons.pin_outlined
+                          : Icons.lock_outline_rounded,
                       size: 18,
                       color: palette.inkSecondary,
                     ),
                     const SizedBox(width: AppSpacing.sm),
                     Expanded(
                       child: Text(
-                        '${sheetColumnTypeLabel(SheetColumnType.serial)} (system managed)',
+                        _isSerialColumn
+                            ? '${sheetColumnTypeLabel(SheetColumnType.serial)} (system managed)'
+                            : '${sheetColumnTypeLabel(_type)} (fixed column)',
                         style: theme.textTheme.bodyMedium?.copyWith(
                           color: palette.inkSecondary,
                         ),

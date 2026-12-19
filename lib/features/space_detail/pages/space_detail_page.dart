@@ -103,6 +103,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
 
   Space? _space;
   bool _loadingSpace = true;
+  bool _togglingLock = false;
   Object? _spaceError;
   Map<String, Category> _categoriesById = const {};
   Map<String, Person> _peopleById = const {};
@@ -342,6 +343,8 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   }
 
   Future<void> _toggleLock(Space space) async {
+    if (_togglingLock) return;
+    _togglingLock = true;
     AppHaptics.selection();
     try {
       if (!space.isLocked) {
@@ -350,6 +353,8 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
       await _spaceRepo.setLocked(space.id, !space.isLocked);
     } catch (_) {
       _showSnackBar('Could not update lock state.');
+    } finally {
+      _togglingLock = false;
     }
   }
 

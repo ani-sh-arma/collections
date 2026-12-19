@@ -587,7 +587,11 @@ class _PersonChipPicker extends StatelessWidget {
         for (final person in people)
           ChoiceChip(
             key: ValueKey('sheet_row_person_${person.id}'),
-            label: Text(person.name),
+            label: Text(
+              person.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
             avatar: PersonAvatar(
               name: person.name,
               colorKey: person.avatarColorKey,

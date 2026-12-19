@@ -44,7 +44,7 @@ class SheetSummaryCard extends StatelessWidget {
     final currency = space.currencyCode;
 
     final showSplit =
-        totals.onlineTotalMinor > 0 || totals.offlineTotalMinor > 0;
+        totals.onlineTotalMinor != 0 || totals.offlineTotalMinor != 0;
     final showProgress = totals.totalRowCount > 0;
     final effectiveTarget = _effectiveTargetMinor;
     final showPool = poolSpentMinor > 0 ||
