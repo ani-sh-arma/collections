@@ -92,10 +92,14 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
   PersonCrossSpaceBalance? _balance;
   bool _hasPerson = false;
   bool _hasBalances = false;
-  String? _error;
+  String? _personError;
+  String? _balancesError;
 
   String get _currencyCode =>
       widget.preferencesRepository?.getDefaultCurrencyCode() ?? 'INR';
+
+  bool get _trimZeroDecimals =>
+      widget.preferencesRepository?.getTrimZeroDecimals() ?? true;
 
   @override
   void initState() {
@@ -112,7 +116,8 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
       _cancelSubs();
       _hasPerson = false;
       _hasBalances = false;
-      _error = null;
+      _personError = null;
+      _balancesError = null;
       _subscribe();
     }
   }
@@ -124,13 +129,13 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
         setState(() {
           _person = person;
           _hasPerson = true;
-          _error = null;
+          _personError = null;
         });
       },
       onError: (_) {
         if (!mounted) return;
         setState(() {
-          _error = 'Could not load person details.';
+          _personError = 'Could not load person details.';
           _hasPerson = true;
         });
       },
@@ -151,13 +156,58 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
         setState(() {
           _balance = match;
           _hasBalances = true;
-          _error = null;
+          _balancesError = null;
         });
       },
       onError: (_) {
         if (!mounted) return;
         setState(() {
-          _error = 'Could not load balances.';
+          _balancesError = 'Could not load balances.';
+          _hasBalances = true;
+        });
+      },
+    );
+  }
+
+  void _retryAll() {
+    _cancelSubs();
+    setState(() {
+      _hasPerson = false;
+      _hasBalances = false;
+      _personError = null;
+      _balancesError = null;
+    });
+    _subscribe();
+  }
+
+  void _retryBalances() {
+    _balancesSub?.cancel();
+    setState(() {
+      _hasBalances = false;
+      _balancesError = null;
+    });
+    _balancesSub = widget.settlementRepository
+        .watchCrossSpaceBalances(selfPersonId: selfPersonId)
+        .listen(
+      (entries) {
+        if (!mounted) return;
+        PersonCrossSpaceBalance? match;
+        for (final entry in entries) {
+          if (entry.person.id == widget.personId) {
+            match = entry;
+            break;
+          }
+        }
+        setState(() {
+          _balance = match;
+          _hasBalances = true;
+          _balancesError = null;
+        });
+      },
+      onError: (_) {
+        if (!mounted) return;
+        setState(() {
+          _balancesError = 'Could not load balances.';
           _hasBalances = true;
         });
       },
@@ -195,35 +245,37 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
       ..showSnackBar(SnackBar(content: Text(toast)));
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _buildDetail(
+    BuildContext context, {
+    required String currency,
+    required bool trimZeroDecimals,
+  }) {
     final person = _person;
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
 
-    if ((!_hasPerson || !_hasBalances) && _error == null) {
+    if (!_hasPerson && _personError == null) {
       return Scaffold(
         appBar: AppBar(),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
 
-    if (_error != null && person == null) {
+    if (_personError != null && person == null) {
       return Scaffold(
         appBar: AppBar(),
         body: ErrorRecoveryView(
           title: 'Could not load person',
-          message: _error,
-          onRetry: () {
-            _cancelSubs();
-            setState(() {
-              _hasPerson = false;
-              _hasBalances = false;
-              _error = null;
-            });
-            _subscribe();
-          },
+          message: _personError,
+          onRetry: _retryAll,
         ),
+      );
+    }
+
+    if (!_hasBalances && _balancesError == null) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: CircularProgressIndicator()),
       );
     }
 
@@ -238,19 +290,32 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
       );
     }
 
-    final entry = (_balance ??
-            PersonCrossSpaceBalance(
-              person: person,
-              totalNetMinor: 0,
-              breakdown: const [],
-            ))
-        .copyWith(person: person);
-    final currency = _currencyCode;
-    final netStatus = entry.totalNetMinor > 0
-        ? 'Owes you'
-        : entry.totalNetMinor < 0
-            ? 'You owe'
-            : 'All settled';
+    final hasBalancesError = _balancesError != null;
+    final entry = hasBalancesError
+        ? null
+        : (_balance ??
+                PersonCrossSpaceBalance(
+                  person: person,
+                  totalNetMinor: 0,
+                  breakdown: const [],
+                ))
+            .copyWith(person: person);
+
+    final totals = entry?.totalsByCurrencyMinor ?? const <String, int>{};
+    final isSettled = entry?.isSettled ?? false;
+    final primaryCurrency = totals.containsKey(currency)
+        ? currency
+        : (totals.keys.isNotEmpty ? totals.keys.first : currency);
+    final primaryAmount = totals[primaryCurrency] ?? 0;
+    final secondaryEntries =
+        totals.entries.where((e) => e.key != primaryCurrency).toList();
+    final netStatus = isSettled
+        ? 'All settled'
+        : totals.length > 1
+            ? 'Multiple currencies'
+            : primaryAmount > 0
+                ? 'Owes you'
+                : 'You owe';
     final upiId = person.upiId?.trim();
 
     return Scaffold(
@@ -293,35 +358,40 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
                 ),
                 if (upiId != null && upiId.isNotEmpty) ...[
                   const SizedBox(height: AppSpacing.sm),
-                  TactilePressable(
-                    onTap: () => _copyText(upiId, 'UPI ID copied'),
-                    haptic: true,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.md,
-                        vertical: AppSpacing.xs + 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.surfaceRaised,
-                        borderRadius: AppRadii.pillBorder,
-                        border: Border.all(color: palette.hairline, width: 1),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            upiId,
-                            style: textTheme.labelMedium?.copyWith(
-                              color: palette.inkPrimary,
+                  Semantics(
+                    button: true,
+                    label: 'Copy UPI ID',
+                    child: TactilePressable(
+                      onTap: () => _copyText(upiId, 'UPI ID copied'),
+                      haptic: true,
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 36),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.md,
+                          vertical: AppSpacing.xs + 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.surfaceRaised,
+                          borderRadius: AppRadii.pillBorder,
+                          border: Border.all(color: palette.hairline, width: 1),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              upiId,
+                              style: textTheme.labelMedium?.copyWith(
+                                color: palette.inkPrimary,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: AppSpacing.xs + 2),
-                          Icon(
-                            Icons.copy_rounded,
-                            size: 14,
-                            color: palette.inkSecondary,
-                          ),
-                        ],
+                            const SizedBox(width: AppSpacing.xs + 2),
+                            Icon(
+                              Icons.copy_rounded,
+                              size: 14,
+                              color: palette.inkSecondary,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -337,32 +407,72 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
                   ),
                 ],
                 const SizedBox(height: AppSpacing.xl),
-                Text(
-                  netStatus,
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: palette.inkSecondary,
+                if (hasBalancesError)
+                  _BalancesErrorCard(
+                    message: _balancesError!,
+                    onRetry: _retryBalances,
+                  )
+                else ...[
+                  Text(
+                    netStatus,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: palette.inkSecondary,
+                    ),
                   ),
-                ),
-                const SizedBox(height: AppSpacing.xs),
-                AnimatedAmount(
-                  money: Money(entry.totalNetMinor, currency),
-                  showSign: true,
-                  colorBySign: true,
-                  style: AppTypography.amountHero(palette),
-                ),
+                  const SizedBox(height: AppSpacing.xs),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: AnimatedAmount(
+                        money: Money(primaryAmount, primaryCurrency),
+                        showSign: true,
+                        colorBySign: true,
+                        trimZeroDecimals: trimZeroDecimals,
+                        style: AppTypography.amountHero(palette),
+                      ),
+                    ),
+                  ),
+                  if (secondaryEntries.isNotEmpty) ...[
+                    const SizedBox(height: AppSpacing.xs),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: AppSpacing.sm,
+                      runSpacing: 2,
+                      children: [
+                        for (final item in secondaryEntries)
+                          Text(
+                            Money(item.value, item.key).format(
+                              showSign: true,
+                              trimZeroDecimals: trimZeroDecimals,
+                            ),
+                            style: AppTypography.amountSmall(palette).copyWith(
+                              color: item.value > 0
+                                  ? palette.inflow
+                                  : item.value < 0
+                                      ? palette.outflow
+                                      : palette.inkSecondary,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
                 const SizedBox(height: AppSpacing.xl),
                 Row(
                   children: [
                     Expanded(
                       child: FilledButton(
-                        onPressed: () => showSettleUpSheet(
-                          context,
-                          person: person,
-                          breakdown: entry.breakdown,
-                          settlementRepo: widget.settlementRepository,
-                          spaceRepo: widget.spaceRepository,
-                          prefs: widget.preferencesRepository,
-                        ),
+                        onPressed: hasBalancesError
+                            ? null
+                            : () => showSettleUpSheet(
+                                  context,
+                                  person: person,
+                                  breakdown: entry!.breakdown,
+                                  settlementRepo: widget.settlementRepository,
+                                  spaceRepo: widget.spaceRepository,
+                                  prefs: widget.preferencesRepository,
+                                ),
                         child: const Text('Settle up'),
                       ),
                     ),
@@ -385,10 +495,16 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
-                    onPressed: () => _copyText(
-                      formatPersonBalanceSummary(entry, currency),
-                      'Summary copied',
-                    ),
+                    onPressed: hasBalancesError
+                        ? null
+                        : () => _copyText(
+                              formatPersonBalanceSummary(
+                                entry!,
+                                currency,
+                                trimZeroDecimals: trimZeroDecimals,
+                              ),
+                              'Summary copied',
+                            ),
                     icon: const Icon(Icons.copy_outlined, size: 18),
                     label: const Text('Copy summary'),
                   ),
@@ -398,7 +514,20 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
           ),
           const Divider(height: 1),
           const LedgerSectionHeader(title: 'By space'),
-          if (entry.breakdown.isEmpty)
+          if (hasBalancesError)
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg,
+                vertical: AppSpacing.lg,
+              ),
+              child: Text(
+                'Space balances are temporarily unavailable.',
+                style: textTheme.bodyMedium?.copyWith(
+                  color: palette.inkSecondary,
+                ),
+              ),
+            )
+          else if (entry!.breakdown.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.lg,
@@ -416,7 +545,7 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
             for (final spaceBalance in entry.breakdown) ...[
               _SpaceBalanceRow(
                 balance: spaceBalance,
-                currencyCode: currency,
+                trimZeroDecimals: trimZeroDecimals,
                 onTap: () => _openSpace(spaceBalance.spaceId),
               ),
               const Divider(height: 1, indent: AppSpacing.lg),
@@ -426,16 +555,88 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
       ),
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    final prefs = widget.preferencesRepository;
+    if (prefs == null) {
+      return _buildDetail(
+        context,
+        currency: _currencyCode,
+        trimZeroDecimals: _trimZeroDecimals,
+      );
+    }
+    return ValueListenableBuilder<UserPreferences>(
+      valueListenable: prefs.preferencesListenable,
+      builder: (context, userPrefs, _) {
+        return _buildDetail(
+          context,
+          currency: userPrefs.defaultCurrencyCode,
+          trimZeroDecimals: userPrefs.trimZeroDecimals,
+        );
+      },
+    );
+  }
+}
+
+class _BalancesErrorCard extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+
+  const _BalancesErrorCard({
+    required this.message,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final textTheme = Theme.of(context).textTheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      decoration: BoxDecoration(
+        color: palette.outflowSubtle,
+        borderRadius: AppRadii.mdBorder,
+        border: Border.all(
+          color: palette.outflow.withValues(alpha: 0.35),
+          width: 1,
+        ),
+      ),
+      child: Column(
+        children: [
+          Icon(
+            Icons.error_outline_rounded,
+            size: 24,
+            color: palette.outflow,
+          ),
+          const SizedBox(height: AppSpacing.xs + 2),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: textTheme.bodyMedium?.copyWith(
+              color: palette.inkPrimary,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          OutlinedButton(
+            onPressed: onRetry,
+            child: const Text('Retry'),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _SpaceBalanceRow extends StatelessWidget {
   final PersonSpaceBalance balance;
-  final String currencyCode;
+  final bool trimZeroDecimals;
   final VoidCallback onTap;
 
   const _SpaceBalanceRow({
     required this.balance,
-    required this.currencyCode,
+    required this.trimZeroDecimals,
     required this.onTap,
   });
 
@@ -478,11 +679,19 @@ class _SpaceBalanceRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: AppSpacing.sm),
-            AnimatedAmount(
-              money: Money(balance.netMinor, currencyCode),
-              showSign: true,
-              colorBySign: true,
-              style: AppTypography.amountBody(palette),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 140),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: AnimatedAmount(
+                  money: Money(balance.netMinor, balance.currencyCode),
+                  showSign: true,
+                  colorBySign: true,
+                  trimZeroDecimals: trimZeroDecimals,
+                  style: AppTypography.amountBody(palette),
+                ),
+              ),
             ),
             const SizedBox(width: AppSpacing.xs),
             Icon(

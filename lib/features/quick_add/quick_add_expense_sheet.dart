@@ -33,6 +33,7 @@ Future<bool?> showQuickAddExpenseSheet(
   String? initialPlanItemTitle,
   String? initialTitle,
   int? initialAmountMinor,
+  String? initialCurrencyCode,
   String? initialCategoryId,
   String? initialNote,
 }) {
@@ -50,6 +51,7 @@ Future<bool?> showQuickAddExpenseSheet(
       initialPlanItemTitle: initialPlanItemTitle,
       initialTitle: initialTitle,
       initialAmountMinor: initialAmountMinor,
+      initialCurrencyCode: initialCurrencyCode,
       initialCategoryId: initialCategoryId,
       initialNote: initialNote,
     ),
@@ -67,6 +69,7 @@ class QuickAddExpenseSheet extends StatefulWidget {
   final String? initialPlanItemTitle;
   final String? initialTitle;
   final int? initialAmountMinor;
+  final String? initialCurrencyCode;
   final String? initialCategoryId;
   final String? initialNote;
 
@@ -85,6 +88,7 @@ class QuickAddExpenseSheet extends StatefulWidget {
     this.initialPlanItemTitle,
     this.initialTitle,
     this.initialAmountMinor,
+    this.initialCurrencyCode,
     this.initialCategoryId,
     this.initialNote,
     this.spaceRepository,
@@ -288,7 +292,10 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
       _showNoteField = note.isNotEmpty;
       final initialMinor = widget.initialAmountMinor;
       if (initialMinor != null && initialMinor > 0) {
-        final code = _prefsRepo.getDefaultCurrencyCode();
+        final rawInitialCurrency = widget.initialCurrencyCode?.trim();
+        final code = (rawInitialCurrency != null && rawInitialCurrency.isNotEmpty)
+            ? rawInitialCurrency.toUpperCase()
+            : _prefsRepo.getDefaultCurrencyCode();
         final info = CurrencyInfo.of(code);
         final formatted = _formatMajorInput(initialMinor, info.decimalDigits);
         _amountController.text = formatted;
@@ -425,6 +432,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
     }
 
     if (!_isEditing &&
+        widget.initialCurrencyCode == null &&
         resolvedSpace != null &&
         _prefilledAmountCurrencyCode != null &&
         widget.initialAmountMinor != null &&
@@ -569,11 +577,12 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
     if (_isEditing &&
         !_didRestoreExistingSplit &&
         allowRestoreExisting &&
-        members.isNotEmpty) {
+        members.isNotEmpty &&
+        _selectedSpaceId == widget.existing!.transaction.spaceId) {
       _restoreExistingSplitAndPayments(members);
       _didRestoreExistingSplit = true;
       _didSeedInitialMembers = true;
-    } else if (!_isEditing && !_didSeedInitialMembers && members.isNotEmpty) {
+    } else if (!_didSeedInitialMembers && members.isNotEmpty) {
       _includedMemberIds
         ..clear()
         ..addAll(memberIds);
@@ -626,6 +635,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
     }
 
     final splitMode = existing.transaction.splitMode;
+    if (splitMode != SplitMode.none) {
+      _splitMode = splitMode;
+    }
     _includedMemberIds.clear();
     for (final split in existing.splits) {
       if (!memberIds.contains(split.personId)) continue;
@@ -761,10 +773,14 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
           int bps = 0;
           if (raw.isNotEmpty) {
             final parsed = ExpressionParser.evaluate(raw);
-            if (parsed == null || parsed < 0) {
+            final scaled = parsed == null ? double.nan : parsed * 100;
+            if (parsed == null ||
+                parsed < 0 ||
+                !scaled.isFinite ||
+                parsed > 10000) {
               hasInputError = true;
             } else {
-              bps = (parsed * 100).round();
+              bps = scaled.round();
             }
           }
           sumBps += bps;
@@ -943,16 +959,14 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
     setState(() {
       _splitMode = nextMode;
       _errorMessage = null;
+      for (final controller in _splitControllers.values) {
+        controller.clear();
+      }
       if (nextMode == SplitMode.shares) {
-        final hasAny = _members.any(
-          (m) => (_splitControllers[m.id]?.text ?? '').trim().isNotEmpty,
-        );
-        if (!hasAny) {
-          for (final member in _members) {
-            if (_includedMemberIds.contains(member.id) ||
-                _includedMemberIds.isEmpty) {
-              _splitControllers[member.id]?.text = '1';
-            }
+        for (final member in _members) {
+          if (_includedMemberIds.contains(member.id) ||
+              _includedMemberIds.isEmpty) {
+            _splitControllers[member.id]?.text = '1';
           }
         }
       }
@@ -974,30 +988,33 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
       _selectedSpaceId = space.id;
       _didSeedInitialMembers = false;
       _didReceiveActiveMembers = false;
+      _isMultiPayer = false;
+      _singlePayerId = null;
+      _splitMode = SplitMode.equal;
       _errorMessage = null;
-      if (!_isEditing) {
-        if (_prefilledAmountCurrencyCode != null &&
-            widget.initialAmountMinor != null &&
-            widget.initialAmountMinor! > 0 &&
-            space.currencyCode != _prefilledAmountCurrencyCode &&
-            _amountController.text == _prefilledAmountText) {
-          final info = CurrencyInfo.of(space.currencyCode);
-          final formatted = _formatMajorInput(
-            widget.initialAmountMinor!,
-            info.decimalDigits,
-          );
-          _prefilledAmountCurrencyCode = space.currencyCode;
-          _prefilledAmountText = formatted;
-          _amountController.text = formatted;
+      for (final controller in _splitControllers.values) {
+        controller.clear();
+      }
+      for (final controller in _payerControllers.values) {
+        controller.clear();
+      }
+      if (_isEditing) {
+        final isOriginalSpace =
+            space.id == widget.existing!.transaction.spaceId;
+        _preserveUnsplitOnEdit = isOriginalSpace
+            ? widget.existing!.transaction.splitMode == SplitMode.none
+            : false;
+        if (isOriginalSpace) {
+          _didRestoreExistingSplit = false;
         }
-        if (space.kind != SpaceKind.personal &&
-            _type == TransactionType.income) {
-          _type = TransactionType.expense;
-          _subscribeCategories();
-        } else if (space.kind == SpaceKind.personal && _isPoolType) {
-          _type = TransactionType.expense;
-          _subscribeCategories();
-        }
+      }
+      if (space.kind != SpaceKind.personal &&
+          _type == TransactionType.income) {
+        _type = TransactionType.expense;
+        _subscribeCategories();
+      } else if (space.kind == SpaceKind.personal && _isPoolType) {
+        _type = TransactionType.expense;
+        _subscribeCategories();
       }
     });
     _subscribeMembers(space.id);
@@ -1272,7 +1289,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
           ? (space.id == existing.transaction.spaceId
               ? existing.transaction.planItemId
               : null)
-          : widget.initialPlanItemId;
+          : (space.id == widget.initialSpaceId
+              ? widget.initialPlanItemId
+              : null);
 
       final transaction = LedgerTransaction(
         id: txId,
@@ -1409,69 +1428,71 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
       for (final a in splitState.result.allocations) a.personId: a.shareMinor,
     };
 
-    return DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.9,
-      minChildSize: 0.5,
-      maxChildSize: 0.95,
-      builder: (context, scrollController) {
-        return DecoratedBox(
-          decoration: BoxDecoration(
-            color: palette.surface,
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(AppRadii.xl),
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.9,
+        minChildSize: 0.5,
+        maxChildSize: 0.95,
+        builder: (context, scrollController) {
+          return DecoratedBox(
+            decoration: BoxDecoration(
+              color: palette.surface,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(AppRadii.xl),
+              ),
+              border: Border(
+                top: BorderSide(color: palette.hairline, width: 1),
+              ),
             ),
-            border: Border(
-              top: BorderSide(color: palette.hairline, width: 1),
-            ),
-          ),
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(top: AppSpacing.sm),
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: palette.hairline,
-                    borderRadius: AppRadii.pillBorder,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.sm),
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: palette.hairline,
+                      borderRadius: AppRadii.pillBorder,
+                    ),
                   ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppSpacing.lg,
-                  AppSpacing.sm,
-                  AppSpacing.sm,
-                  AppSpacing.xs,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _headerTitle,
-                        style: theme.textTheme.titleLarge,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg,
+                    AppSpacing.sm,
+                    AppSpacing.sm,
+                    AppSpacing.xs,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _headerTitle,
+                          style: theme.textTheme.titleLarge,
+                        ),
                       ),
-                    ),
-                    IconButton(
-                      tooltip: 'Close',
-                      onPressed: () => Navigator.of(context).maybePop(false),
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              Expanded(
-                child: ListView(
-                  controller: scrollController,
-                  padding: EdgeInsets.fromLTRB(
-                    AppSpacing.lg,
-                    AppSpacing.lg,
-                    AppSpacing.lg,
-                    AppSpacing.lg + bottomInset,
+                      IconButton(
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.of(context).maybePop(false),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
                   ),
-                  children: [
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: ListView(
+                    controller: scrollController,
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpacing.lg,
+                      AppSpacing.lg,
+                      AppSpacing.lg,
+                      AppSpacing.lg,
+                    ),
+                    children: [
                     _buildAmountInput(context, amountEval),
                     const SizedBox(height: AppSpacing.md),
                     if (_shouldShowTypeToggle) ...[
@@ -1546,7 +1567,8 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                       const SizedBox(height: AppSpacing.md),
                     ],
                     if (widget.initialPlanItemTitle != null &&
-                        widget.initialPlanItemTitle!.trim().isNotEmpty) ...[
+                        widget.initialPlanItemTitle!.trim().isNotEmpty &&
+                        _selectedSpace?.id == widget.initialSpaceId) ...[
                       _buildPlanLinkBadge(
                         context,
                         widget.initialPlanItemTitle!.trim(),
@@ -1575,6 +1597,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                           key: const Key('quick_add_note_field'),
                           controller: _noteController,
                           textCapitalization: TextCapitalization.sentences,
+                          textInputAction: TextInputAction.done,
                           maxLines: 2,
                           minLines: 1,
                           decoration: const InputDecoration(
@@ -1592,10 +1615,10 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                           label: const Text('Add note'),
                           style: TextButton.styleFrom(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: AppSpacing.xs,
+                              horizontal: AppSpacing.sm,
                               vertical: AppSpacing.xs,
                             ),
-                            minimumSize: const Size(0, 32),
+                            minimumSize: const Size(0, 40),
                           ),
                         ),
                       ),
@@ -1711,6 +1734,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
           ),
         );
       },
+      ),
     );
   }
 
@@ -1760,9 +1784,12 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
         ),
       );
     } else {
-      previewChild = const SizedBox(
-        key: ValueKey('expr_none'),
-        height: 4,
+      previewChild = Text(
+        'Supports +, -, *, /',
+        key: const ValueKey('expr_hint'),
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: palette.inkMuted,
+            ),
       );
     }
 
@@ -1775,6 +1802,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
           autofocus: !_isEditing,
           textAlign: TextAlign.center,
           keyboardType: TextInputType.text,
+          textInputAction: TextInputAction.next,
           autocorrect: false,
           enableSuggestions: false,
           style: AppTypography.amountHero(palette),
@@ -2101,13 +2129,23 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
         const SizedBox(height: AppSpacing.lg),
         Text('Split mode', style: theme.textTheme.titleSmall),
         const SizedBox(height: AppSpacing.sm),
-        SlidingSegmentedControl<SplitMode>(
-          options: [
-            for (final mode in _editableSplitModes)
-              SegmentOption(value: mode, label: mode.shortLabel),
-          ],
-          selected: _splitMode,
-          onChanged: _onSplitModeChanged,
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              for (var i = 0; i < _editableSplitModes.length; i++) ...[
+                if (i > 0) const SizedBox(width: AppSpacing.xs + 2),
+                ChoiceChip(
+                  label: Text(_editableSplitModes[i].shortLabel),
+                  selected: _splitMode == _editableSplitModes[i],
+                  onSelected: (_) {
+                    AppHaptics.selection();
+                    _onSplitModeChanged(_editableSplitModes[i]);
+                  },
+                ),
+              ],
+            ],
+          ),
         ),
         const SizedBox(height: AppSpacing.md),
         SplitAllocatorBar(
@@ -2164,7 +2202,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
         _ => (null, null, false),
       };
       inputControl = SizedBox(
-        width: 84,
+        width: 72,
         child: TextField(
           key: Key('quick_add_split_input_${member.id}'),
           controller: _splitControllers[member.id],
@@ -2229,9 +2267,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
           ),
           const SizedBox(width: AppSpacing.sm),
           inputControl,
-          const SizedBox(width: AppSpacing.md),
+          const SizedBox(width: AppSpacing.sm),
           SizedBox(
-            width: 78,
+            width: 68,
             child: Align(
               alignment: Alignment.centerRight,
               child: FittedBox(
@@ -2348,6 +2386,7 @@ class _PickerChip extends StatelessWidget {
       borderRadius: AppRadii.smBorder,
       haptic: onTap != null,
       child: Container(
+        constraints: const BoxConstraints(minHeight: 38),
         padding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.md - 2,
           vertical: AppSpacing.xs + 3,

@@ -615,4 +615,258 @@ void main() {
       await disposeTreeAndTimers(tester);
     },
   );
+
+  testWidgets(
+    'switching spaces in create mode hides plan badge and clears planItemId on save',
+    (tester) async {
+      final planSpace = await tester.runAsync(
+        () => spaceRepo.createSpace(
+          Space(
+            id: 'space_plan_cross',
+            title: 'Wedding Plan',
+            kind: SpaceKind.plan,
+            currencyCode: 'INR',
+            dateMs: 1700000000000,
+            sync: dummySync,
+          ),
+        ),
+      );
+      await tester.runAsync(
+        () => planRepo.savePlanItem(
+          PlanItem(
+            id: 'plan_item_cross',
+            spaceId: planSpace!.id,
+            title: 'Catering',
+            estimatedMinor: 250000,
+            position: 0,
+            sync: dummySync,
+          ),
+        ),
+      );
+
+      await pumpSheetHost(
+        tester,
+        initialSpaceId: planSpace!.id,
+        initialPlanItemId: 'plan_item_cross',
+        initialPlanItemTitle: 'Catering',
+        initialTitle: 'Caterer deposit',
+        initialAmountMinor: 250000,
+      );
+
+      expect(find.byKey(const Key('quick_add_plan_link_badge')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('quick_add_space_chip')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Personal').first);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('quick_add_plan_link_badge')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('quick_add_save_button')));
+      await tester.pump();
+      await drainAsync(tester);
+
+      final saved = await tester.runAsync(
+        () => txRepo.watchSpaceTransactions(defaultPersonalSpaceId).first,
+      );
+      expect(saved, isNotNull);
+      expect(saved!, hasLength(1));
+      expect(saved.first.transaction.planItemId, isNull);
+
+      await disposeTreeAndTimers(tester);
+    },
+  );
+
+  testWidgets(
+    'switching split modes clears stale inputs and huge percent expression does not crash',
+    (tester) async {
+      final space = await tester.runAsync(seedThreeMemberSplitSpace);
+      expect(space, isNotNull);
+
+      await pumpSheetHost(tester, initialSpaceId: space!.id);
+
+      await tester.enterText(
+        find.byKey(const Key('quick_add_amount_field')),
+        '100',
+      );
+      await tester.enterText(
+        find.byKey(const Key('quick_add_title_field')),
+        'Team lunch',
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to Exact and enter a value.
+      await tester.tap(find.text('Exact'));
+      await tester.pumpAndSettle();
+
+      final aliceInput =
+          find.byKey(const Key('quick_add_split_input_person_alice'));
+      await tester.ensureVisible(aliceInput);
+      await tester.enterText(aliceInput, '55');
+      await tester.pumpAndSettle();
+
+      // Switch to Shares -> stale '55' should be cleared and replaced with '1'.
+      await tester.tap(find.text('Shares'));
+      await tester.pumpAndSettle();
+      final aliceShares = tester.widget<TextField>(aliceInput);
+      expect(aliceShares.controller?.text, '1');
+
+      // Switch to % and enter a huge expression '1e307' -> must not crash or throw.
+      await tester.tap(find.text('%'));
+      await tester.pumpAndSettle();
+      final alicePercent = tester.widget<TextField>(aliceInput);
+      expect(alicePercent.controller?.text, isEmpty);
+
+      await tester.ensureVisible(aliceInput);
+      await tester.enterText(aliceInput, '1e307');
+      await tester.pumpAndSettle();
+
+      final saveButton = tester.widget<FilledButton>(
+        find.byKey(const Key('quick_add_save_button')),
+      );
+      expect(saveButton.onPressed, isNull);
+
+      // Enable multi-payer, switch to Personal space, verify multi-payer resets cleanly.
+      final multiPayerToggle = find.byKey(const Key('quick_add_multi_payer_toggle'));
+      await tester.ensureVisible(multiPayerToggle);
+      await tester.tap(multiPayerToggle);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('quick_add_space_chip')));
+      await tester.tap(find.byKey(const Key('quick_add_space_chip')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Personal').first);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('quick_add_multi_payer_toggle')), findsNothing);
+      expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('quick_add_save_button')))
+            .onPressed,
+        isNotNull,
+      );
+
+      await disposeTreeAndTimers(tester);
+    },
+  );
+
+  testWidgets(
+    'resets split mode to equal on space switch and re-restores split on edit round-trip',
+    (tester) async {
+      final alice = await personRepo.createPerson(
+        Person(
+          id: 'p_alice_rr',
+          name: 'Alice',
+          avatarColorKey: 'coral',
+          sync: dummySync,
+        ),
+      );
+      final tripSpace = await spaceRepo.createSpace(
+        Space(
+          id: 's_trip_rr',
+          title: 'Trip RR',
+          kind: SpaceKind.split,
+          dateMs: 1700000000000,
+          sync: dummySync,
+        ),
+        memberPersonIds: [selfPersonId, alice.id],
+      );
+      final flatSpace = await spaceRepo.createSpace(
+        Space(
+          id: 's_flat_rr',
+          title: 'Flat RR',
+          kind: SpaceKind.split,
+          dateMs: 1700000000000,
+          sync: dummySync,
+        ),
+        memberPersonIds: [selfPersonId, alice.id],
+      );
+      final tx = LedgerTransaction(
+        id: 'tx_exact_rr',
+        spaceId: tripSpace.id,
+        type: TransactionType.expense,
+        title: 'Cab',
+        amountMinor: 10000,
+        currencyCode: 'INR',
+        occurredAtMs: 1700000000000,
+        splitMode: SplitMode.exact,
+        sync: dummySync,
+      );
+      final payments = [
+        TransactionPayment(
+          id: 'pay_rr',
+          transactionId: 'tx_exact_rr',
+          personId: selfPersonId,
+          amountMinor: 10000,
+          sync: dummySync,
+        ),
+      ];
+      final splits = [
+        TransactionSplit(
+          id: 'spl_rr_1',
+          transactionId: 'tx_exact_rr',
+          personId: selfPersonId,
+          shareMinor: 4000,
+          sync: dummySync,
+        ),
+        TransactionSplit(
+          id: 'spl_rr_2',
+          transactionId: 'tx_exact_rr',
+          personId: alice.id,
+          shareMinor: 6000,
+          sync: dummySync,
+        ),
+      ];
+      await txRepo.saveTransaction(
+        transaction: tx,
+        payments: payments,
+        splits: splits,
+      );
+      final created = TransactionWithDetails(
+        transaction: tx,
+        payments: payments,
+        splits: splits,
+      );
+
+      await pumpSheetHost(tester, existing: created);
+      await drainAsync(tester, 120);
+
+      // Original exact split restored.
+      final aliceExactFinder =
+          find.byKey(Key('quick_add_split_input_${alice.id}'));
+      await tester.ensureVisible(aliceExactFinder);
+      expect(
+        tester.widget<TextField>(aliceExactFinder).controller?.text,
+        '60',
+      );
+
+      // Switch to Flat RR -> split resets to equal (no exact input field).
+      await tester.ensureVisible(find.byKey(const Key('quick_add_space_chip')));
+      await tester.tap(find.byKey(const Key('quick_add_space_chip')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(flatSpace.title).first);
+      await drainAsync(tester, 120);
+      expect(
+        find.byKey(Key('quick_add_split_input_${alice.id}')),
+        findsNothing,
+      );
+
+      // Switch back to Trip RR -> original exact split is re-restored.
+      await tester.ensureVisible(find.byKey(const Key('quick_add_space_chip')));
+      await tester.tap(find.byKey(const Key('quick_add_space_chip')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(tripSpace.title).first);
+      await drainAsync(tester, 120);
+
+      final restoredFinder =
+          find.byKey(Key('quick_add_split_input_${alice.id}'));
+      await tester.ensureVisible(restoredFinder);
+      expect(
+        tester.widget<TextField>(restoredFinder).controller?.text,
+        '60',
+      );
+
+      await disposeTreeAndTimers(tester);
+    },
+  );
 }

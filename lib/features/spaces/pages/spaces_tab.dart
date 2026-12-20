@@ -71,7 +71,24 @@ class _SpacesTabViewState extends State<_SpacesTabView> {
 
   Future<void> _showSpaceActions(Space space) async {
     final cubit = context.read<SpacesCubit>();
+    final messenger = ScaffoldMessenger.of(context);
     final palette = context.palette;
+
+    void showActionError(String fallback, Object error) {
+      if (!mounted) return;
+      final message = error is DomainValidationException
+          ? error.message
+          : error is SpaceLockedException
+              ? 'Unlock this space before making changes.'
+              : fallback;
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(message),
+        ),
+      );
+    }
 
     await showModalBottomSheet<void>(
       context: context,
@@ -120,7 +137,11 @@ class _SpacesTabViewState extends State<_SpacesTabView> {
                   title: Text(space.isPinned ? 'Unpin' : 'Pin'),
                   onTap: () async {
                     Navigator.of(sheetContext).pop();
-                    await cubit.togglePin(space);
+                    try {
+                      await cubit.togglePin(space);
+                    } catch (e) {
+                      showActionError('Could not update pin state.', e);
+                    }
                   },
                 ),
                 ListTile(
@@ -132,21 +153,30 @@ class _SpacesTabViewState extends State<_SpacesTabView> {
                   title: Text(space.isLocked ? 'Unlock' : 'Lock'),
                   onTap: () async {
                     Navigator.of(sheetContext).pop();
-                    await cubit.toggleLock(space);
+                    try {
+                      await cubit.toggleLock(space);
+                    } catch (e) {
+                      showActionError('Could not update lock state.', e);
+                    }
                   },
                 ),
-                ListTile(
-                  leading: Icon(
-                    space.isArchived
-                        ? Icons.unarchive_outlined
-                        : Icons.archive_outlined,
+                if (!space.isDefaultPersonal)
+                  ListTile(
+                    leading: Icon(
+                      space.isArchived
+                          ? Icons.unarchive_outlined
+                          : Icons.archive_outlined,
+                    ),
+                    title: Text(space.isArchived ? 'Unarchive' : 'Archive'),
+                    onTap: () async {
+                      Navigator.of(sheetContext).pop();
+                      try {
+                        await cubit.toggleArchive(space);
+                      } catch (e) {
+                        showActionError('Could not update archive state.', e);
+                      }
+                    },
                   ),
-                  title: Text(space.isArchived ? 'Unarchive' : 'Archive'),
-                  onTap: () async {
-                    Navigator.of(sheetContext).pop();
-                    await cubit.toggleArchive(space);
-                  },
-                ),
                 ListTile(
                   leading: const Icon(Icons.edit_outlined),
                   title: const Text('Edit details'),
@@ -307,20 +337,38 @@ class _SpacesTabViewState extends State<_SpacesTabView> {
     }
 
     if (filtered.isEmpty) {
+      final hasActiveFilters = state.searchQuery.trim().isNotEmpty ||
+          state.selectedKind != null ||
+          state.showArchived;
       final hasAny = state.summaries.isNotEmpty;
       return EmptyStateView(
-        icon: hasAny ? Icons.search_off_rounded : Icons.workspaces_outline,
-        title: hasAny ? 'No matching spaces' : 'No spaces yet',
-        message: hasAny
-            ? 'Try a different search or filter, or create a new space.'
-            : 'Create a space to track spending, splits, collections, or plans.',
-        actionLabel: 'Create space',
-        onAction: () => showCreateSpaceSheet(context),
+        icon: hasActiveFilters || hasAny
+            ? Icons.search_off_rounded
+            : Icons.workspaces_outline,
+        title: hasActiveFilters || hasAny
+            ? 'No matching spaces'
+            : 'No spaces yet',
+        message: hasActiveFilters
+            ? 'Try a different search or clear your active filters.'
+            : hasAny
+                ? 'Try a different search or filter, or create a new space.'
+                : 'Create a space to track spending, splits, collections, or plans.',
+        actionLabel: hasActiveFilters ? 'Clear filters' : 'Create space',
+        onAction: hasActiveFilters
+            ? () {
+                _searchController.clear();
+                cubit.setSearchQuery('');
+                cubit.setKindFilter(null);
+                if (state.showArchived) {
+                  cubit.toggleShowArchived();
+                }
+              }
+            : () => showCreateSpaceSheet(context),
       );
     }
 
     return ListView.separated(
-      padding: const EdgeInsets.only(bottom: AppSpacing.xxxl),
+      padding: const EdgeInsets.only(bottom: 96),
       itemCount: filtered.length,
       separatorBuilder: (_, __) => const Divider(
         height: 1,
@@ -333,6 +381,7 @@ class _SpacesTabViewState extends State<_SpacesTabView> {
           trimZeroDecimals: widget.trimZeroDecimals,
           onTap: () => _openSpace(summary.space.id),
           onLongPress: () => _showSpaceActions(summary.space),
+          onMoreTap: () => _showSpaceActions(summary.space),
         );
       },
     );

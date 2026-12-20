@@ -17,6 +17,7 @@ class OverviewCubit extends Cubit<OverviewState> {
   final SettlementRepository _settlementRepo;
   final CategoryRepository _categoryRepo;
   final PersonRepository _personRepo;
+  final PreferencesRepository? _preferencesRepo;
   final String _selfId;
   final String _personalSpaceId;
   final int _recentLimit;
@@ -29,12 +30,22 @@ class OverviewCubit extends Cubit<OverviewState> {
   StreamSubscription<List<Category>>? _categoriesSub;
   StreamSubscription<List<Person>>? _peopleSub;
 
+  bool _loadedSpaces = false;
+  bool _loadedPersonalTx = false;
+  bool _loadedRecentTx = false;
+  bool _loadedBalances = false;
+  final Map<String, Object> _streamErrors = {};
+
+  String? _personalSpaceCurrency;
+  List<PersonCrossSpaceBalance> _latestBalances = const [];
+
   OverviewCubit({
     required SpaceRepository spaceRepository,
     required TransactionRepository transactionRepository,
     required SettlementRepository settlementRepository,
     required CategoryRepository categoryRepository,
     required PersonRepository personRepository,
+    PreferencesRepository? preferencesRepository,
     String selfId = selfPersonId,
     String personalSpaceId = defaultPersonalSpaceId,
     int recentLimit = 20,
@@ -44,18 +55,137 @@ class OverviewCubit extends Cubit<OverviewState> {
         _settlementRepo = settlementRepository,
         _categoryRepo = categoryRepository,
         _personRepo = personRepository,
+        _preferencesRepo = preferencesRepository,
         _selfId = selfId,
         _personalSpaceId = personalSpaceId,
         _recentLimit = recentLimit,
         _now = now ?? DateTime.now,
-        super(const OverviewState()) {
+        super(
+          OverviewState(
+            primaryCurrencyCode:
+                preferencesRepository?.getDefaultCurrencyCode() ?? 'INR',
+            personalCurrencyCode:
+                preferencesRepository?.getDefaultCurrencyCode() ?? 'INR',
+          ),
+        ) {
+    _preferencesRepo?.preferencesListenable.addListener(_onPreferencesChanged);
     _subscribe();
+  }
+
+  bool get _coreLoaded =>
+      _loadedSpaces && _loadedPersonalTx && _loadedRecentTx && _loadedBalances;
+
+  bool get _hasAnyCoreData =>
+      _loadedSpaces || _loadedPersonalTx || _loadedRecentTx || _loadedBalances;
+
+  String _resolvePrimaryCurrency() {
+    final prefCurrency = _preferencesRepo?.getDefaultCurrencyCode();
+    if (prefCurrency != null &&
+        prefCurrency.isNotEmpty &&
+        (_personalSpaceCurrency == null ||
+            prefCurrency != UserPreferences.defaultCurrency)) {
+      return prefCurrency;
+    }
+    return _personalSpaceCurrency ??
+        prefCurrency ??
+        UserPreferences.defaultCurrency;
+  }
+
+  OverviewStatus _resolveStatus({required bool hadError}) {
+    if (_coreLoaded) {
+      return OverviewStatus.ready;
+    }
+    if (hadError && !_hasAnyCoreData) {
+      return OverviewStatus.failure;
+    }
+    if (hadError || _hasAnyCoreData) {
+      return state.status == OverviewStatus.initial && !_coreLoaded
+          ? OverviewStatus.initial
+          : OverviewStatus.ready;
+    }
+    return OverviewStatus.initial;
+  }
+
+  String? _resolveErrorMessage() {
+    if (_streamErrors.isEmpty) return null;
+    return 'Could not load overview.';
+  }
+
+  ({
+    Map<String, int> owedByCurrency,
+    Map<String, int> youOweByCurrency,
+    int owedPrimary,
+    int youOwePrimary,
+  }) _computeBalances(
+    List<PersonCrossSpaceBalance> balances,
+    String primaryCurrency,
+  ) {
+    final owedSums = <String, int>{};
+    final oweSums = <String, int>{};
+
+    for (final balance in balances) {
+      final byCurrency = balance.totalsByCurrencyMinor;
+      if (byCurrency.isNotEmpty) {
+        for (final entry in byCurrency.entries) {
+          final code = entry.key;
+          final net = entry.value;
+          if (net > 0) {
+            owedSums[code] = (owedSums[code] ?? 0) + net;
+          } else if (net < 0) {
+            oweSums[code] = (oweSums[code] ?? 0) + net.abs();
+          }
+        }
+      } else if (balance.totalNetMinor != 0) {
+        final net = balance.totalNetMinor;
+        if (net > 0) {
+          owedSums[primaryCurrency] = (owedSums[primaryCurrency] ?? 0) + net;
+        } else {
+          oweSums[primaryCurrency] =
+              (oweSums[primaryCurrency] ?? 0) + net.abs();
+        }
+      }
+    }
+
+    final sortedOwedKeys = owedSums.keys.toList()..sort();
+    final sortedOweKeys = oweSums.keys.toList()..sort();
+    final owedByCurrency = {
+      for (final k in sortedOwedKeys) k: owedSums[k]!,
+    };
+    final youOweByCurrency = {
+      for (final k in sortedOweKeys) k: oweSums[k]!,
+    };
+
+    return (
+      owedByCurrency: owedByCurrency,
+      youOweByCurrency: youOweByCurrency,
+      owedPrimary: owedByCurrency[primaryCurrency] ?? 0,
+      youOwePrimary: youOweByCurrency[primaryCurrency] ?? 0,
+    );
+  }
+
+  void _onPreferencesChanged() {
+    if (isClosed) return;
+    final primaryCurrency = _resolvePrimaryCurrency();
+    final computed = _computeBalances(_latestBalances, primaryCurrency);
+    emit(
+      state.copyWith(
+        primaryCurrencyCode: primaryCurrency,
+        personalCurrencyCode: _personalSpaceCurrency ?? primaryCurrency,
+        totalOwedToYouMinor: computed.owedPrimary,
+        totalYouOweMinor: computed.youOwePrimary,
+        owedToYouByCurrencyMinor: computed.owedByCurrency,
+        youOweByCurrencyMinor: computed.youOweByCurrency,
+      ),
+    );
   }
 
   void _subscribe() {
     _spacesSub = _spaceRepo.watchSpaceSummaries(includeArchived: false).listen(
       (summaries) {
         if (isClosed) return;
+        _loadedSpaces = true;
+        _streamErrors.remove('spaces');
+
         final nonArchived = [
           for (final summary in summaries)
             if (!summary.space.isArchived) summary,
@@ -71,31 +201,44 @@ class OverviewCubit extends Cubit<OverviewState> {
           for (final summary in summaries) summary.space.id: summary.space.title,
         };
 
-        var primaryCurrency = 'INR';
+        String? foundPersonalCurrency;
         for (final summary in summaries) {
           if (summary.space.isDefaultPersonal ||
               summary.space.id == _personalSpaceId) {
-            primaryCurrency = summary.space.currencyCode;
+            foundPersonalCurrency = summary.space.currencyCode;
             break;
           }
         }
+        _personalSpaceCurrency = foundPersonalCurrency;
+        final primaryCurrency = _resolvePrimaryCurrency();
+        final computed = _computeBalances(_latestBalances, primaryCurrency);
+        final error = _resolveErrorMessage();
 
         emit(
           state.copyWith(
-            status: OverviewStatus.ready,
+            status: _resolveStatus(hadError: error != null),
             pinnedSpaces: effectivePinned,
             spaceTitles: titles,
             primaryCurrencyCode: primaryCurrency,
-            clearError: true,
+            personalCurrencyCode: _personalSpaceCurrency ?? primaryCurrency,
+            totalOwedToYouMinor: computed.owedPrimary,
+            totalYouOweMinor: computed.youOwePrimary,
+            owedToYouByCurrencyMinor: computed.owedByCurrency,
+            youOweByCurrencyMinor: computed.youOweByCurrency,
+            errorMessage: error,
+            clearError: error == null,
           ),
         );
       },
-      onError: _onStreamError,
+      onError: (Object error) => _onStreamError('spaces', error),
     );
 
     _personalTxSub = _txRepo.watchSpaceTransactions(_personalSpaceId).listen(
       (transactions) {
         if (isClosed) return;
+        _loadedPersonalTx = true;
+        _streamErrors.remove('personalTx');
+
         final monthKey = currentMonthKey(now: _now());
         var totalSpend = 0;
         for (final details in transactions) {
@@ -108,90 +251,108 @@ class OverviewCubit extends Cubit<OverviewState> {
           }
         }
 
+        final error = _resolveErrorMessage();
         emit(
           state.copyWith(
-            status: OverviewStatus.ready,
+            status: _resolveStatus(hadError: error != null),
             thisMonthSpendMinor: totalSpend,
-            clearError: true,
+            errorMessage: error,
+            clearError: error == null,
           ),
         );
       },
-      onError: _onStreamError,
+      onError: (Object error) => _onStreamError('personalTx', error),
     );
 
     _recentTxSub = _txRepo.watchRecentTransactions(limit: _recentLimit).listen(
       (transactions) {
         if (isClosed) return;
+        _loadedRecentTx = true;
+        _streamErrors.remove('recentTx');
+
+        final error = _resolveErrorMessage();
         emit(
           state.copyWith(
-            status: OverviewStatus.ready,
+            status: _resolveStatus(hadError: error != null),
             recentTransactions: transactions,
-            clearError: true,
+            errorMessage: error,
+            clearError: error == null,
           ),
         );
       },
-      onError: _onStreamError,
+      onError: (Object error) => _onStreamError('recentTx', error),
     );
 
-    // Positive totalNetMinor means the person owes selfPersonId;
+    // Positive netMinor means the person owes selfPersonId;
     // negative means selfPersonId owes them.
     _balancesSub = _settlementRepo
         .watchCrossSpaceBalances(selfPersonId: _selfId)
         .listen(
       (balances) {
         if (isClosed) return;
-        var owedToYou = 0;
-        var youOwe = 0;
-        for (final balance in balances) {
-          if (balance.totalNetMinor > 0) {
-            owedToYou += balance.totalNetMinor;
-          } else if (balance.totalNetMinor < 0) {
-            youOwe += balance.totalNetMinor.abs();
-          }
-        }
+        _loadedBalances = true;
+        _streamErrors.remove('balances');
+        _latestBalances = balances;
+
+        final primaryCurrency = _resolvePrimaryCurrency();
+        final computed = _computeBalances(balances, primaryCurrency);
+        final error = _resolveErrorMessage();
 
         emit(
           state.copyWith(
-            status: OverviewStatus.ready,
-            totalOwedToYouMinor: owedToYou,
-            totalYouOweMinor: youOwe,
-            clearError: true,
+            status: _resolveStatus(hadError: error != null),
+            primaryCurrencyCode: primaryCurrency,
+            personalCurrencyCode: _personalSpaceCurrency ?? primaryCurrency,
+            totalOwedToYouMinor: computed.owedPrimary,
+            totalYouOweMinor: computed.youOwePrimary,
+            owedToYouByCurrencyMinor: computed.owedByCurrency,
+            youOweByCurrencyMinor: computed.youOweByCurrency,
+            errorMessage: error,
+            clearError: error == null,
           ),
         );
       },
-      onError: _onStreamError,
+      onError: (Object error) => _onStreamError('balances', error),
     );
 
     _categoriesSub = _categoryRepo.watchCategories().listen(
       (categories) {
         if (isClosed) return;
+        _streamErrors.remove('categories');
+
+        final error = _resolveErrorMessage();
         emit(
           state.copyWith(
-            status: OverviewStatus.ready,
+            status: _resolveStatus(hadError: error != null),
             categoriesById: {
               for (final category in categories) category.id: category,
             },
-            clearError: true,
+            errorMessage: error,
+            clearError: error == null,
           ),
         );
       },
-      onError: _onStreamError,
+      onError: (Object error) => _onStreamError('categories', error),
     );
 
     _peopleSub = _personRepo.watchPeople().listen(
       (people) {
         if (isClosed) return;
+        _streamErrors.remove('people');
+
+        final error = _resolveErrorMessage();
         emit(
           state.copyWith(
-            status: OverviewStatus.ready,
+            status: _resolveStatus(hadError: error != null),
             personNames: {
               for (final person in people) person.id: person.name,
             },
-            clearError: true,
+            errorMessage: error,
+            clearError: error == null,
           ),
         );
       },
-      onError: _onStreamError,
+      onError: (Object error) => _onStreamError('people', error),
     );
   }
 
@@ -199,15 +360,20 @@ class OverviewCubit extends Cubit<OverviewState> {
   Future<void> retry() async {
     await _cancelSubscriptions();
     if (isClosed) return;
+    _streamErrors.clear();
     emit(state.copyWith(clearError: true));
     _subscribe();
   }
 
-  void _onStreamError(Object error) {
+  void _onStreamError(String streamKey, Object error) {
     if (isClosed) return;
+    _streamErrors[streamKey] = error;
+    final nextStatus = _hasAnyCoreData
+        ? OverviewStatus.ready
+        : OverviewStatus.failure;
     emit(
       state.copyWith(
-        status: OverviewStatus.failure,
+        status: nextStatus,
         errorMessage: 'Could not load overview.',
       ),
     );
@@ -233,6 +399,8 @@ class OverviewCubit extends Cubit<OverviewState> {
 
   @override
   Future<void> close() async {
+    _preferencesRepo?.preferencesListenable
+        .removeListener(_onPreferencesChanged);
     await _cancelSubscriptions();
     return super.close();
   }

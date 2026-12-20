@@ -57,10 +57,18 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
+    if (!sl.isRegistered<PreferencesRepository>()) {
+      return _buildShell(context, const UserPreferences());
+    }
+    return ValueListenableBuilder<UserPreferences>(
+      valueListenable: sl<PreferencesRepository>().preferencesListenable,
+      builder: (context, prefs, _) => _buildShell(context, prefs),
+    );
+  }
+
+  Widget _buildShell(BuildContext context, UserPreferences prefs) {
     final palette = context.palette;
-    final trimZeroDecimals = sl.isRegistered<PreferencesRepository>()
-        ? sl<PreferencesRepository>().getTrimZeroDecimals()
-        : true;
+    final trimZeroDecimals = prefs.trimZeroDecimals;
     final fabIcon = _fabIcon;
 
     return PopScope(

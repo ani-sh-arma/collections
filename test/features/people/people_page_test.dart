@@ -8,6 +8,7 @@ import 'package:collections/core/repositories/drift/drift_settlement_repository.
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
 import 'package:collections/core/repositories/preferences_repository.dart';
+import 'package:collections/core/repositories/settlement_repository.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/people/people.dart';
@@ -169,6 +170,27 @@ void main() {
     expect(youOweSummary, contains('- Goa trip: owes you ₹100'));
     expect(youOweSummary, contains('- Dinner: you owe ₹500'));
     expect(youOweSummary, isNot(contains('·')));
+
+    final offsetting = PersonCrossSpaceBalance(
+      person: rohan,
+      totalNetMinor: 0,
+      breakdown: const [
+        PersonSpaceBalance(
+          spaceId: 's_goa',
+          spaceTitle: 'Goa trip',
+          netMinor: 50000,
+        ),
+        PersonSpaceBalance(
+          spaceId: 's_flat',
+          spaceTitle: 'Flat',
+          netMinor: -50000,
+        ),
+      ],
+    );
+    final offsettingSummary = formatPersonBalanceSummary(offsetting, 'INR');
+    expect(offsettingSummary, contains('Net settled with Rohan'));
+    expect(offsettingSummary, contains('- Goa trip: owes you ₹500'));
+    expect(offsettingSummary, contains('- Flat: you owe ₹500'));
   });
 
   testWidgets('adds a person from empty state and shows Settled', (
@@ -297,7 +319,7 @@ void main() {
       await tester.tap(find.text('Quick IOU'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('You owe Rohan'));
+      await tester.tap(find.text('You owe'));
       await tester.pumpAndSettle();
 
       await tester.enterText(find.widgetWithText(TextField, 'Amount'), '500');
@@ -486,4 +508,213 @@ void main() {
     );
     await drainAndDispose(tester);
   });
+
+  test(
+    'formatPersonBalanceSummary formats multi-currency totals and lines per space currency',
+    () {
+      final now = 1700000000000;
+      final dev = Person(
+        id: 'p_dev',
+        name: 'Dev',
+        sync: SyncMetadata.initial(nowMs: now),
+      );
+      final entry = PersonCrossSpaceBalance(
+        person: dev,
+        // Deliberately sums to 0 across USD +1000 and INR -1000!
+        totalNetMinor: 0,
+        breakdown: const [
+          PersonSpaceBalance(
+            spaceId: 's_usd',
+            spaceTitle: 'US Trip',
+            netMinor: 1000,
+            currencyCode: 'USD',
+          ),
+          PersonSpaceBalance(
+            spaceId: 's_inr',
+            spaceTitle: 'Flat',
+            netMinor: -1000,
+            currencyCode: 'INR',
+          ),
+        ],
+      );
+
+      final summary = formatPersonBalanceSummary(entry, 'INR');
+      expect(summary, isNot(contains('All settled')));
+      expect(summary, contains(r'You owe Dev ₹10'));
+      expect(summary, contains(r'Dev owes you $10'));
+      expect(summary, contains(r'- US Trip: owes you $10'));
+      expect(summary, contains(r'- Flat: you owe ₹10'));
+    },
+  );
+
+  testWidgets(
+    'multi-currency balances do not cancel to Settled in PeopleTab or PersonDetailPage',
+    (tester) async {
+      final dev = (await tester.runAsync(() async {
+        final p = await createTestPerson(id: 'p_dev', name: 'Dev');
+        final now = 1700000000000;
+        final sync = SyncMetadata.initial(nowMs: now);
+
+        final usdSpace = await spaceRepo.createSpace(
+          Space(
+            id: 's_usd',
+            title: 'US Trip',
+            kind: SpaceKind.split,
+            currencyCode: 'USD',
+            dateMs: now,
+            sync: sync,
+          ),
+          memberPersonIds: [p.id],
+        );
+
+        // Dev owes you $10.00 (+1000 minor USD)
+        await txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_usd',
+            spaceId: usdSpace.id,
+            title: 'Coffee',
+            type: TransactionType.iou,
+            amountMinor: 1000,
+            currencyCode: 'USD',
+            splitMode: SplitMode.exact,
+            occurredAtMs: now,
+            sync: sync,
+          ),
+          payments: [
+            TransactionPayment(
+              id: 'pay_usd',
+              transactionId: 'tx_usd',
+              personId: selfPersonId,
+              amountMinor: 1000,
+              sync: sync,
+            ),
+          ],
+          splits: [
+            TransactionSplit(
+              id: 'spl_usd',
+              transactionId: 'tx_usd',
+              personId: p.id,
+              shareMinor: 1000,
+              sync: sync,
+            ),
+          ],
+        );
+
+        // You owe Dev ₹10.00 (-1000 minor INR)
+        await txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_inr',
+            spaceId: defaultPersonalSpaceId,
+            title: 'Snack',
+            type: TransactionType.iou,
+            amountMinor: 1000,
+            currencyCode: 'INR',
+            splitMode: SplitMode.exact,
+            occurredAtMs: now,
+            sync: sync,
+          ),
+          payments: [
+            TransactionPayment(
+              id: 'pay_inr',
+              transactionId: 'tx_inr',
+              personId: p.id,
+              amountMinor: 1000,
+              sync: sync,
+            ),
+          ],
+          splits: [
+            TransactionSplit(
+              id: 'spl_inr',
+              transactionId: 'tx_inr',
+              personId: selfPersonId,
+              shareMinor: 1000,
+              sync: sync,
+            ),
+          ],
+        );
+        return p;
+      }))!;
+
+      await tester.pumpWidget(
+        wrap(
+          PeopleTab(
+            personRepository: personRepo,
+            settlementRepository: settlementRepo,
+            spaceRepository: spaceRepo,
+            transactionRepository: txRepo,
+            preferencesRepository: prefs,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Dev'), findsOneWidget);
+      expect(find.text('Settled'), findsNothing);
+      expect(find.text('Settle'), findsOneWidget);
+      expect(find.textContaining('₹10'), findsWidgets);
+      expect(find.textContaining(r'$10'), findsWidgets);
+
+      await tester.pumpWidget(
+        wrapPage(
+          PersonDetailPage(
+            personId: dev.id,
+            personRepository: personRepo,
+            settlementRepository: settlementRepo,
+            spaceRepository: spaceRepo,
+            transactionRepository: txRepo,
+            preferencesRepository: prefs,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('All settled'), findsNothing);
+      expect(find.text('Multiple currencies'), findsOneWidget);
+      expect(find.text('-₹10'), findsWidgets);
+      expect(find.text(r'+$10'), findsWidgets);
+      await drainAndDispose(tester);
+    },
+  );
+
+  testWidgets(
+    'PersonDetailPage shows inline error card instead of All settled when balance stream fails',
+    (tester) async {
+      final rohan = (await tester.runAsync(
+        () => createTestPerson(id: 'p_rohan_err', name: 'Rohan Err'),
+      ))!;
+
+      await tester.pumpWidget(
+        wrapPage(
+          PersonDetailPage(
+            personId: rohan.id,
+            personRepository: personRepo,
+            settlementRepository: _FailingBalanceSettlementRepository(),
+            spaceRepository: spaceRepo,
+            transactionRepository: txRepo,
+            preferencesRepository: prefs,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Rohan Err'), findsOneWidget);
+      expect(find.text('All settled'), findsNothing);
+      expect(find.text('Could not load balances.'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, 'Retry'), findsOneWidget);
+      await drainAndDispose(tester);
+    },
+  );
+}
+
+class _FailingBalanceSettlementRepository implements SettlementRepository {
+  @override
+  Stream<List<PersonCrossSpaceBalance>> watchCrossSpaceBalances({
+    required String selfPersonId,
+  }) =>
+      Stream<List<PersonCrossSpaceBalance>>.error(
+        Exception('db failure'),
+      );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
