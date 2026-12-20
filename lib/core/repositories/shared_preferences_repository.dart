@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/material.dart' show ThemeMode;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,12 +12,23 @@ class SharedPreferencesRepository implements PreferencesRepository {
   static const String lastUsedSpaceIdKey = 'pref_last_used_space_id';
 
   static const ThemeMode _defaultThemeMode = ThemeMode.system;
-  static const String _defaultCurrencyCode = 'INR';
   static const bool _defaultTrimZeroDecimals = true;
 
   final SharedPreferences _prefs;
+  late final ValueNotifier<UserPreferences> _preferencesNotifier;
 
-  SharedPreferencesRepository(this._prefs);
+  SharedPreferencesRepository(this._prefs) {
+    _preferencesNotifier = ValueNotifier<UserPreferences>(
+      UserPreferences(
+        defaultCurrencyCode: getDefaultCurrencyCode(),
+        trimZeroDecimals: getTrimZeroDecimals(),
+      ),
+    );
+  }
+
+  @override
+  ValueListenable<UserPreferences> get preferencesListenable =>
+      _preferencesNotifier;
 
   @override
   ThemeMode getThemeMode() {
@@ -42,14 +54,17 @@ class SharedPreferencesRepository implements PreferencesRepository {
   @override
   String getDefaultCurrencyCode() {
     final raw = _prefs.get(defaultCurrencyKey);
-    if (raw is! String) return _defaultCurrencyCode;
-    final normalized = raw.trim().toUpperCase();
-    return normalized.isEmpty ? _defaultCurrencyCode : normalized;
+    if (raw is! String) return UserPreferences.defaultCurrency;
+    return normalizePreferenceCurrencyCode(raw);
   }
 
   @override
   Future<void> setDefaultCurrencyCode(String code) async {
-    await _prefs.setString(defaultCurrencyKey, code.trim().toUpperCase());
+    final normalized = normalizePreferenceCurrencyCode(code);
+    await _prefs.setString(defaultCurrencyKey, normalized);
+    _preferencesNotifier.value = _preferencesNotifier.value.copyWith(
+      defaultCurrencyCode: normalized,
+    );
   }
 
   @override
@@ -62,21 +77,25 @@ class SharedPreferencesRepository implements PreferencesRepository {
   @override
   Future<void> setTrimZeroDecimals(bool trim) async {
     await _prefs.setBool(trimZeroDecimalsKey, trim);
+    _preferencesNotifier.value = _preferencesNotifier.value.copyWith(
+      trimZeroDecimals: trim,
+    );
   }
 
   @override
   String? getLastUsedSpaceId() {
     final raw = _prefs.get(lastUsedSpaceIdKey);
-    if (raw is! String || raw.trim().isEmpty) return null;
-    return raw;
+    if (raw is! String) return null;
+    return normalizePreferenceSpaceId(raw);
   }
 
   @override
   Future<void> setLastUsedSpaceId(String? spaceId) async {
-    if (spaceId == null) {
+    final normalized = normalizePreferenceSpaceId(spaceId);
+    if (normalized == null) {
       await _prefs.remove(lastUsedSpaceIdKey);
       return;
     }
-    await _prefs.setString(lastUsedSpaceIdKey, spaceId);
+    await _prefs.setString(lastUsedSpaceIdKey, normalized);
   }
 }

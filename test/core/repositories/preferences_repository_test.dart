@@ -47,7 +47,7 @@ void main() {
       expect(repo.getThemeMode(), ThemeMode.system);
     });
 
-    test('removes last used space key when set to null', () async {
+    test('removes last used space key when set to null or blank', () async {
       SharedPreferences.setMockInitialValues({
         'pref_last_used_space_id': 'space-abc',
       });
@@ -60,6 +60,45 @@ void main() {
 
       expect(prefs.containsKey('pref_last_used_space_id'), isFalse);
       expect(repo.getLastUsedSpaceId(), isNull);
+
+      await repo.setLastUsedSpaceId('  space-xyz  ');
+      expect(prefs.getString('pref_last_used_space_id'), 'space-xyz');
+      expect(repo.getLastUsedSpaceId(), 'space-xyz');
+
+      await repo.setLastUsedSpaceId('   ');
+      expect(prefs.containsKey('pref_last_used_space_id'), isFalse);
+      expect(repo.getLastUsedSpaceId(), isNull);
+    });
+
+    test('normalizes blank currency code to INR on write and notifies listeners', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final repo = SharedPreferencesRepository(prefs);
+
+      final snapshots = <UserPreferences>[];
+      void listener() => snapshots.add(repo.preferencesListenable.value);
+      repo.preferencesListenable.addListener(listener);
+      addTearDown(() => repo.preferencesListenable.removeListener(listener));
+
+      expect(
+        repo.preferencesListenable.value,
+        const UserPreferences(
+          defaultCurrencyCode: 'INR',
+          trimZeroDecimals: true,
+        ),
+      );
+
+      await repo.setDefaultCurrencyCode('  eur ');
+      await repo.setDefaultCurrencyCode('   ');
+      expect(prefs.getString('pref_default_currency'), 'INR');
+      expect(repo.getDefaultCurrencyCode(), 'INR');
+
+      await repo.setTrimZeroDecimals(false);
+      expect(snapshots, const [
+        UserPreferences(defaultCurrencyCode: 'EUR', trimZeroDecimals: true),
+        UserPreferences(defaultCurrencyCode: 'INR', trimZeroDecimals: true),
+        UserPreferences(defaultCurrencyCode: 'INR', trimZeroDecimals: false),
+      ]);
     });
 
     test('falls back to defaults for malformed string values', () async {
@@ -128,13 +167,33 @@ void main() {
       expect(repo.getLastUsedSpaceId(), isNull);
     });
 
-    test('falls back to INR when currency code is blank', () async {
-      final repo = InMemoryPreferencesRepository(defaultCurrencyCode: '  ');
+    test('falls back to INR when currency code is blank and notifies listeners', () async {
+      final repo = InMemoryPreferencesRepository(
+        defaultCurrencyCode: '  ',
+        lastUsedSpaceId: '   ',
+      );
       expect(repo.getDefaultCurrencyCode(), 'INR');
+      expect(repo.getLastUsedSpaceId(), isNull);
+
+      final snapshots = <UserPreferences>[];
+      void listener() => snapshots.add(repo.preferencesListenable.value);
+      repo.preferencesListenable.addListener(listener);
+      addTearDown(() => repo.preferencesListenable.removeListener(listener));
 
       await repo.setDefaultCurrencyCode('eur');
       await repo.setDefaultCurrencyCode('   ');
+      await repo.setTrimZeroDecimals(false);
+      await repo.setLastUsedSpaceId('  space-2  ');
+      expect(repo.getLastUsedSpaceId(), 'space-2');
+      await repo.setLastUsedSpaceId('   ');
+
       expect(repo.getDefaultCurrencyCode(), 'INR');
+      expect(repo.getLastUsedSpaceId(), isNull);
+      expect(snapshots, const [
+        UserPreferences(defaultCurrencyCode: 'EUR', trimZeroDecimals: true),
+        UserPreferences(defaultCurrencyCode: 'INR', trimZeroDecimals: true),
+        UserPreferences(defaultCurrencyCode: 'INR', trimZeroDecimals: false),
+      ]);
     });
 
     test('accepts custom initial values', () {

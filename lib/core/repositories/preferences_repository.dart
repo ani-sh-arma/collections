@@ -1,7 +1,51 @@
+import 'package:equatable/equatable.dart';
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/material.dart' show ThemeMode;
+
+/// Immutable snapshot of user preferences that UI views can react to.
+class UserPreferences extends Equatable {
+  static const String defaultCurrency = 'INR';
+
+  final String defaultCurrencyCode;
+  final bool trimZeroDecimals;
+
+  const UserPreferences({
+    this.defaultCurrencyCode = defaultCurrency,
+    this.trimZeroDecimals = true,
+  });
+
+  UserPreferences copyWith({
+    String? defaultCurrencyCode,
+    bool? trimZeroDecimals,
+  }) {
+    return UserPreferences(
+      defaultCurrencyCode: defaultCurrencyCode ?? this.defaultCurrencyCode,
+      trimZeroDecimals: trimZeroDecimals ?? this.trimZeroDecimals,
+    );
+  }
+
+  @override
+  List<Object?> get props => [defaultCurrencyCode, trimZeroDecimals];
+}
+
+/// Normalizes a currency code to trimmed uppercase, falling back to `'INR'`.
+String normalizePreferenceCurrencyCode(String code) {
+  final normalized = code.trim().toUpperCase();
+  return normalized.isEmpty ? UserPreferences.defaultCurrency : normalized;
+}
+
+/// Normalizes a space ID, treating `null` and blank strings as `null`.
+String? normalizePreferenceSpaceId(String? spaceId) {
+  if (spaceId == null) return null;
+  final normalized = spaceId.trim();
+  return normalized.isEmpty ? null : normalized;
+}
 
 /// Persistence contract for user-configurable app preferences.
 abstract interface class PreferencesRepository {
+  /// Reactive view of display-affecting preferences ([UserPreferences]).
+  ValueListenable<UserPreferences> get preferencesListenable;
+
   ThemeMode getThemeMode();
   Future<void> setThemeMode(ThemeMode mode);
 
@@ -21,21 +65,29 @@ class InMemoryPreferencesRepository implements PreferencesRepository {
   String _defaultCurrencyCode;
   bool _trimZeroDecimals;
   String? _lastUsedSpaceId;
+  late final ValueNotifier<UserPreferences> _preferencesNotifier;
 
   InMemoryPreferencesRepository({
     ThemeMode themeMode = ThemeMode.system,
-    String defaultCurrencyCode = 'INR',
+    String defaultCurrencyCode = UserPreferences.defaultCurrency,
     bool trimZeroDecimals = true,
     String? lastUsedSpaceId,
   }) : _themeMode = themeMode,
-       _defaultCurrencyCode = _normalizeCurrencyCode(defaultCurrencyCode),
+       _defaultCurrencyCode =
+           normalizePreferenceCurrencyCode(defaultCurrencyCode),
        _trimZeroDecimals = trimZeroDecimals,
-       _lastUsedSpaceId = lastUsedSpaceId;
-
-  static String _normalizeCurrencyCode(String code) {
-    final normalized = code.trim().toUpperCase();
-    return normalized.isEmpty ? 'INR' : normalized;
+       _lastUsedSpaceId = normalizePreferenceSpaceId(lastUsedSpaceId) {
+    _preferencesNotifier = ValueNotifier<UserPreferences>(
+      UserPreferences(
+        defaultCurrencyCode: _defaultCurrencyCode,
+        trimZeroDecimals: _trimZeroDecimals,
+      ),
+    );
   }
+
+  @override
+  ValueListenable<UserPreferences> get preferencesListenable =>
+      _preferencesNotifier;
 
   @override
   ThemeMode getThemeMode() => _themeMode;
@@ -50,7 +102,11 @@ class InMemoryPreferencesRepository implements PreferencesRepository {
 
   @override
   Future<void> setDefaultCurrencyCode(String code) async {
-    _defaultCurrencyCode = _normalizeCurrencyCode(code);
+    final normalized = normalizePreferenceCurrencyCode(code);
+    _defaultCurrencyCode = normalized;
+    _preferencesNotifier.value = _preferencesNotifier.value.copyWith(
+      defaultCurrencyCode: normalized,
+    );
   }
 
   @override
@@ -59,6 +115,9 @@ class InMemoryPreferencesRepository implements PreferencesRepository {
   @override
   Future<void> setTrimZeroDecimals(bool trim) async {
     _trimZeroDecimals = trim;
+    _preferencesNotifier.value = _preferencesNotifier.value.copyWith(
+      trimZeroDecimals: trim,
+    );
   }
 
   @override
@@ -66,6 +125,6 @@ class InMemoryPreferencesRepository implements PreferencesRepository {
 
   @override
   Future<void> setLastUsedSpaceId(String? spaceId) async {
-    _lastUsedSpaceId = spaceId;
+    _lastUsedSpaceId = normalizePreferenceSpaceId(spaceId);
   }
 }

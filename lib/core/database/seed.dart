@@ -1,3 +1,4 @@
+import 'package:collections/core/models/enums.dart';
 import 'package:drift/drift.dart';
 
 import 'database.dart';
@@ -131,17 +132,31 @@ Future<void> seedInitialData(AppDatabase db, {int? nowMs}) async {
 
   final resolvedSelfId = existingSelf?.id ?? selfPersonId;
   if (existingSelf == null) {
-    await db.into(db.people).insert(
-          PeopleCompanion.insert(
-            id: selfPersonId,
-            name: 'You',
-            isSelf: const Value(true),
-            avatarColorKey: const Value('cobalt'),
-            createdAt: now,
-            updatedAt: now,
-          ),
-          mode: InsertMode.insertOrIgnore,
-        );
+    final canonicalSelf = await (db.select(db.people)
+          ..where((t) => t.id.equals(selfPersonId)))
+        .getSingleOrNull();
+    if (canonicalSelf != null) {
+      await (db.update(db.people)..where((t) => t.id.equals(selfPersonId)))
+          .write(
+        PeopleCompanion(
+          isSelf: const Value(true),
+          deletedAt: const Value(null),
+          updatedAt: Value(now),
+        ),
+      );
+    } else {
+      await db.into(db.people).insert(
+            PeopleCompanion.insert(
+              id: selfPersonId,
+              name: 'You',
+              isSelf: const Value(true),
+              avatarColorKey: const Value('cobalt'),
+              createdAt: now,
+              updatedAt: now,
+            ),
+            mode: InsertMode.insertOrIgnore,
+          );
+    }
   }
 
   await db.batch((batch) {
@@ -172,23 +187,40 @@ Future<void> seedInitialData(AppDatabase db, {int? nowMs}) async {
   final resolvedPersonalSpaceId =
       existingPersonalSpace?.id ?? defaultPersonalSpaceId;
   if (existingPersonalSpace == null) {
-    await db.into(db.spaces).insert(
-          SpacesCompanion.insert(
-            id: defaultPersonalSpaceId,
-            title: 'Personal',
-            description: 'Personal expenses, budgets, and insights',
-            kind: 'personal',
-            iconKey: const Value('person'),
-            colorKey: const Value('cobalt'),
-            date: now,
-            enabledModules: 'activity,budgets,insights',
-            isPinned: const Value(true),
-            isDefaultPersonal: const Value(true),
-            createdAt: now,
-            updatedAt: now,
-          ),
-          mode: InsertMode.insertOrIgnore,
-        );
+    final canonicalPersonalSpace = await (db.select(db.spaces)
+          ..where((t) => t.id.equals(defaultPersonalSpaceId)))
+        .getSingleOrNull();
+    if (canonicalPersonalSpace != null) {
+      await (db.update(db.spaces)
+            ..where((t) => t.id.equals(defaultPersonalSpaceId)))
+          .write(
+        SpacesCompanion(
+          kind: Value(SpaceKind.personal.name),
+          isArchived: const Value(false),
+          isDefaultPersonal: const Value(true),
+          deletedAt: const Value(null),
+          updatedAt: Value(now),
+        ),
+      );
+    } else {
+      await db.into(db.spaces).insert(
+            SpacesCompanion.insert(
+              id: defaultPersonalSpaceId,
+              title: 'Personal',
+              description: 'Personal expenses, budgets, and insights',
+              kind: 'personal',
+              iconKey: const Value('person'),
+              colorKey: const Value('cobalt'),
+              date: now,
+              enabledModules: 'activity,budgets,insights',
+              isPinned: const Value(true),
+              isDefaultPersonal: const Value(true),
+              createdAt: now,
+              updatedAt: now,
+            ),
+            mode: InsertMode.insertOrIgnore,
+          );
+    }
   }
 
   final existingMembership = await (db.select(db.spaceMembers)
@@ -200,18 +232,40 @@ Future<void> seedInitialData(AppDatabase db, {int? nowMs}) async {
       .getSingleOrNull();
 
   if (existingMembership == null) {
+    final canonicalMemberId =
+        (resolvedPersonalSpaceId == defaultPersonalSpaceId &&
+                resolvedSelfId == selfPersonId)
+            ? 'member_personal_self'
+            : 'member_${resolvedPersonalSpaceId}_$resolvedSelfId';
+    final idTaken = await (db.select(db.spaceMembers)
+          ..where((t) => t.id.equals(canonicalMemberId)))
+        .getSingleOrNull();
+    final memberId = idTaken == null
+        ? canonicalMemberId
+        : 'member_${resolvedPersonalSpaceId}_${resolvedSelfId}_$now';
     await db.into(db.spaceMembers).insert(
           SpaceMembersCompanion.insert(
-            id: 'member_personal_self',
+            id: memberId,
             spaceId: resolvedPersonalSpaceId,
             personId: resolvedSelfId,
-            role: const Value('owner'),
+            role: Value(MemberRole.owner.name),
             joinedAt: now,
             createdAt: now,
             updatedAt: now,
           ),
           mode: InsertMode.insertOrIgnore,
         );
+  } else if (existingMembership.deletedAt != null ||
+      existingMembership.role != MemberRole.owner.name) {
+    await (db.update(db.spaceMembers)
+          ..where((t) => t.id.equals(existingMembership.id)))
+        .write(
+      SpaceMembersCompanion(
+        role: Value(MemberRole.owner.name),
+        deletedAt: const Value(null),
+        updatedAt: Value(now),
+      ),
+    );
   }
 }
 
