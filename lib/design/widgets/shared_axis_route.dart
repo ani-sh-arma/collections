@@ -66,7 +66,7 @@ class SharedAxisRoute<T> extends PageRouteBuilder<T> {
   @override
   Duration get transitionDuration {
     final ctx = navigator?.context;
-    if (ctx != null && AppMotion.isReduced(ctx)) {
+    if (ctx != null && AppMotion.isReducedNoDepend(ctx)) {
       return Duration.zero;
     }
     return AppMotion.emphasized;
@@ -75,7 +75,7 @@ class SharedAxisRoute<T> extends PageRouteBuilder<T> {
   @override
   Duration get reverseTransitionDuration {
     final ctx = navigator?.context;
-    if (ctx != null && AppMotion.isReduced(ctx)) {
+    if (ctx != null && AppMotion.isReducedNoDepend(ctx)) {
       return Duration.zero;
     }
     return AppMotion.standard;

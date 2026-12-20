@@ -150,36 +150,39 @@ class _SegmentItem<T> extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.sm,
-            vertical: AppSpacing.sm,
-          ),
-          child: Center(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (option.icon != null) ...[
-                  Icon(
-                    option.icon,
-                    size: 16,
-                    color: targetColor,
-                  ),
-                  const SizedBox(width: AppSpacing.xs + 2),
-                ],
-                Flexible(
-                  child: AnimatedDefaultTextStyle(
-                    duration: duration,
-                    curve: AppMotion.easeOut,
-                    style: targetStyle,
-                    child: Text(
-                      option.label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 40),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.sm,
+              vertical: AppSpacing.sm,
+            ),
+            child: Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (option.icon != null) ...[
+                    Icon(
+                      option.icon,
+                      size: 16,
+                      color: targetColor,
+                    ),
+                    const SizedBox(width: AppSpacing.xs + 2),
+                  ],
+                  Flexible(
+                    child: AnimatedDefaultTextStyle(
+                      duration: duration,
+                      curve: AppMotion.easeOut,
+                      style: targetStyle,
+                      child: Text(
+                        option.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

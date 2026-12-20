@@ -151,6 +151,43 @@ void main() {
       expect(find.text('₹800'), findsOneWidget);
       expect(find.byType(AnimatedSwitcher), findsNothing);
     });
+
+    testWidgets('uses LTR direction and maps textAlign on animated digit Row',
+        (tester) async {
+      await tester.pumpWidget(
+        _wrap(
+          const AnimatedAmount(
+            money: Money(12300, 'INR'),
+            textAlign: TextAlign.right,
+          ),
+        ),
+      );
+      final rowRight = tester.widget<Row>(
+        find.descendant(
+          of: find.byType(AnimatedAmount),
+          matching: find.byType(Row),
+        ),
+      );
+      expect(rowRight.textDirection, TextDirection.ltr);
+      expect(rowRight.mainAxisAlignment, MainAxisAlignment.end);
+
+      await tester.pumpWidget(
+        _wrap(
+          const AnimatedAmount(
+            money: Money(12300, 'INR'),
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+      final rowCenter = tester.widget<Row>(
+        find.descendant(
+          of: find.byType(AnimatedAmount),
+          matching: find.byType(Row),
+        ),
+      );
+      expect(rowCenter.textDirection, TextDirection.ltr);
+      expect(rowCenter.mainAxisAlignment, MainAxisAlignment.center);
+    });
   });
 
   group('SlidingSegmentedControl', () {
@@ -362,6 +399,56 @@ void main() {
       );
       await disabledGesture.up();
     });
+
+    testWidgets('exposes button semantics matching enabled state',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      await tester.pumpWidget(
+        _wrap(
+          TactilePressable(
+            onTap: () {},
+            child: const SizedBox(
+              width: 100,
+              height: 44,
+              child: Center(child: Text('Active')),
+            ),
+          ),
+        ),
+      );
+      final activeSemantics = tester.widget<Semantics>(
+        find
+            .ancestor(
+              of: find.byType(GestureDetector),
+              matching: find.byType(Semantics),
+            )
+            .first,
+      );
+      expect(activeSemantics.properties.button, isTrue);
+      expect(activeSemantics.properties.enabled, isTrue);
+
+      await tester.pumpWidget(
+        _wrap(
+          const TactilePressable(
+            child: SizedBox(
+              width: 100,
+              height: 44,
+              child: Center(child: Text('Inactive')),
+            ),
+          ),
+        ),
+      );
+      final inactiveSemantics = tester.widget<Semantics>(
+        find
+            .ancestor(
+              of: find.byType(GestureDetector),
+              matching: find.byType(Semantics),
+            )
+            .first,
+      );
+      expect(inactiveSemantics.properties.button, isTrue);
+      expect(inactiveSemantics.properties.enabled, isFalse);
+      handle.dispose();
+    });
   });
 
   group('SpaceBadge, SpaceEdgeMarker, PersonAvatar', () {
@@ -410,6 +497,13 @@ void main() {
       expect(
         decoration.border,
         Border.all(color: AppPalette.light.accent, width: 1.5),
+      );
+      expect(
+        find.descendant(
+          of: find.byType(PersonAvatar),
+          matching: find.byType(FittedBox),
+        ),
+        findsOneWidget,
       );
     });
   });
