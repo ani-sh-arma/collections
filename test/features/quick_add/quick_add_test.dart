@@ -869,4 +869,61 @@ void main() {
       await disposeTreeAndTimers(tester);
     },
   );
+
+  testWidgets(
+    'focus moves from amount to title on next and unfocuses cleanly on done without bouncing back',
+    (tester) async {
+      final space = await tester.runAsync(seedThreeMemberSplitSpace);
+      expect(space, isNotNull);
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+      addTearDown(tester.view.resetViewInsets);
+
+      await pumpSheetHost(tester, initialSpaceId: space!.id);
+
+      final amountFinder = find.byKey(const Key('quick_add_amount_field'));
+      final titleFinder = find.byKey(const Key('quick_add_title_field'));
+
+      final amountFocus = tester.widget<TextField>(amountFinder).focusNode!;
+      final titleFocus = tester.widget<TextField>(titleFinder).focusNode!;
+
+      // 1. Opening QuickAddExpenseSheet for a new expense focuses amount initially.
+      expect(amountFocus.hasFocus, isTrue);
+      expect(titleFocus.hasFocus, isFalse);
+
+      // 2. Enter amount and trigger TextInputAction.next -> moves directly to title.
+      await tester.enterText(amountFinder, '450');
+      await tester.testTextInput.receiveAction(TextInputAction.next);
+      await tester.pumpAndSettle();
+
+      expect(amountFocus.hasFocus, isFalse);
+      expect(titleFocus.hasFocus, isTrue);
+
+      // 3. Enter title and trigger TextInputAction.done + simulate keyboard closing.
+      await tester.enterText(titleFinder, 'Boat ticket');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+
+      expect(titleFocus.hasFocus, isFalse);
+      expect(amountFocus.hasFocus, isFalse);
+      expect(FocusManager.instance.primaryFocus, isNot(same(amountFocus)));
+
+      // 4. Explicit tap on title and done again still does not bounce back to amount.
+      tester.view.viewInsets = const FakeViewPadding(bottom: 600);
+      await tester.tap(titleFinder);
+      await tester.pumpAndSettle();
+      expect(titleFocus.hasFocus, isTrue);
+
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+
+      expect(titleFocus.hasFocus, isFalse);
+      expect(amountFocus.hasFocus, isFalse);
+      expect(FocusManager.instance.primaryFocus, isNot(same(amountFocus)));
+
+      await disposeTreeAndTimers(tester);
+    },
+  );
 }

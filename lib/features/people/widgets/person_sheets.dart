@@ -203,6 +203,11 @@ class _PersonFormSheetState extends State<_PersonFormSheet> {
   late final TextEditingController _phoneController;
   late final TextEditingController _upiController;
   late final TextEditingController _noteController;
+  final FocusNode _nameFocusNode = FocusNode();
+  final FocusNode _phoneFocusNode = FocusNode();
+  final FocusNode _upiFocusNode = FocusNode();
+  final FocusNode _noteFocusNode = FocusNode();
+  bool _didRequestInitialFocus = false;
   late String _selectedColorKey;
 
   String? _nameError;
@@ -223,6 +228,14 @@ class _PersonFormSheetState extends State<_PersonFormSheet> {
     _selectedColorKey = SpaceTint.canonicalKeys.contains(existingColor)
         ? existingColor
         : SpaceTint.canonicalKeys.first;
+
+    if (!_isEditing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _didRequestInitialFocus) return;
+        _didRequestInitialFocus = true;
+        _nameFocusNode.requestFocus();
+      });
+    }
   }
 
   @override
@@ -231,6 +244,10 @@ class _PersonFormSheetState extends State<_PersonFormSheet> {
     _phoneController.dispose();
     _upiController.dispose();
     _noteController.dispose();
+    _nameFocusNode.dispose();
+    _phoneFocusNode.dispose();
+    _upiFocusNode.dispose();
+    _noteFocusNode.dispose();
     super.dispose();
   }
 
@@ -323,9 +340,10 @@ class _PersonFormSheetState extends State<_PersonFormSheet> {
             const SizedBox(height: AppSpacing.lg),
             TextField(
               controller: _nameController,
+              focusNode: _nameFocusNode,
               textCapitalization: TextCapitalization.words,
               textInputAction: TextInputAction.next,
-              autofocus: !_isEditing,
+              onSubmitted: (_) => _phoneFocusNode.requestFocus(),
               decoration: InputDecoration(
                 labelText: 'Name',
                 hintText: 'e.g. Rohan Sharma',
@@ -340,8 +358,10 @@ class _PersonFormSheetState extends State<_PersonFormSheet> {
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _phoneController,
+              focusNode: _phoneFocusNode,
               keyboardType: TextInputType.phone,
               textInputAction: TextInputAction.next,
+              onSubmitted: (_) => _upiFocusNode.requestFocus(),
               decoration: const InputDecoration(
                 labelText: 'Phone (optional)',
                 hintText: '+91 98765 43210',
@@ -350,8 +370,10 @@ class _PersonFormSheetState extends State<_PersonFormSheet> {
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _upiController,
+              focusNode: _upiFocusNode,
               keyboardType: TextInputType.emailAddress,
               textInputAction: TextInputAction.next,
+              onSubmitted: (_) => _noteFocusNode.requestFocus(),
               decoration: const InputDecoration(
                 labelText: 'UPI ID (optional)',
                 hintText: 'rohan@upi',
@@ -360,8 +382,13 @@ class _PersonFormSheetState extends State<_PersonFormSheet> {
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _noteController,
+              focusNode: _noteFocusNode,
               textCapitalization: TextCapitalization.sentences,
               textInputAction: TextInputAction.done,
+              onSubmitted: (_) {
+                _noteFocusNode.unfocus();
+                FocusManager.instance.primaryFocus?.unfocus();
+              },
               minLines: 1,
               maxLines: 2,
               decoration: const InputDecoration(
@@ -495,6 +522,8 @@ class _SettleUpSheet extends StatefulWidget {
 class _SettleUpSheetState extends State<_SettleUpSheet> {
   late final TextEditingController _amountController;
   late final TextEditingController _noteController;
+  final FocusNode _amountFocusNode = FocusNode();
+  final FocusNode _noteFocusNode = FocusNode();
 
   StreamSubscription<List<Space>>? _spacesSub;
   List<Space> _allSpaces = const [];
@@ -574,6 +603,8 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
     _spacesSub?.cancel();
     _amountController.dispose();
     _noteController.dispose();
+    _amountFocusNode.dispose();
+    _noteFocusNode.dispose();
     super.dispose();
   }
 
@@ -801,8 +832,10 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _amountController,
+              focusNode: _amountFocusNode,
               keyboardType: TextInputType.text,
               textInputAction: TextInputAction.next,
+              onSubmitted: (_) => _noteFocusNode.requestFocus(),
               style: AppTypography.amountLarge(palette),
               decoration: InputDecoration(
                 labelText: 'Amount',
@@ -843,8 +876,13 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _noteController,
+              focusNode: _noteFocusNode,
               textCapitalization: TextCapitalization.sentences,
               textInputAction: TextInputAction.done,
+              onSubmitted: (_) {
+                _noteFocusNode.unfocus();
+                FocusManager.instance.primaryFocus?.unfocus();
+              },
               decoration: const InputDecoration(
                 labelText: 'Note (optional)',
                 hintText: 'e.g. Paid via GPay',
@@ -903,6 +941,9 @@ class _QuickIouSheet extends StatefulWidget {
 class _QuickIouSheetState extends State<_QuickIouSheet> {
   final TextEditingController _amountController = TextEditingController();
   final TextEditingController _titleController = TextEditingController();
+  final FocusNode _amountFocusNode = FocusNode();
+  final FocusNode _titleFocusNode = FocusNode();
+  bool _didRequestInitialFocus = false;
 
   StreamSubscription<List<Space>>? _spacesSub;
   List<Space> _spaces = const [];
@@ -942,6 +983,15 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
       },
       onError: (_) {},
     );
+
+    final isSelf = widget.person.isSelf || widget.person.id == selfPersonId;
+    if (!isSelf) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _didRequestInitialFocus) return;
+        _didRequestInitialFocus = true;
+        _amountFocusNode.requestFocus();
+      });
+    }
   }
 
   @override
@@ -949,6 +999,8 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
     _spacesSub?.cancel();
     _amountController.dispose();
     _titleController.dispose();
+    _amountFocusNode.dispose();
+    _titleFocusNode.dispose();
     super.dispose();
   }
 
@@ -1137,9 +1189,10 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _amountController,
+              focusNode: _amountFocusNode,
               keyboardType: TextInputType.text,
               textInputAction: TextInputAction.next,
-              autofocus: !isSelf,
+              onSubmitted: (_) => _titleFocusNode.requestFocus(),
               style: AppTypography.amountLarge(palette),
               decoration: InputDecoration(
                 labelText: 'Amount',
@@ -1164,8 +1217,13 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _titleController,
+              focusNode: _titleFocusNode,
               textCapitalization: TextCapitalization.sentences,
               textInputAction: TextInputAction.done,
+              onSubmitted: (_) {
+                _titleFocusNode.unfocus();
+                FocusManager.instance.primaryFocus?.unfocus();
+              },
               decoration: const InputDecoration(
                 labelText: 'What for?',
                 hintText: 'e.g. Lunch, Cab fare',

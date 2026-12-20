@@ -187,6 +187,75 @@ class DriftSettlementRepository implements SettlementRepository {
     });
   }
 
+  @override
+  Stream<SpaceBalanceDetails> watchSpaceBalanceDetails(String spaceId) {
+    return _watchSpaceLedgerTables().asyncMap((_) async {
+      final snapshot = await _db.transaction(() async {
+        final txRows = await (_db.select(_db.transactions)
+              ..where((t) => t.spaceId.equals(spaceId) & t.deletedAt.isNull()))
+            .get();
+        final settlementRows = await (_db.select(_db.settlements)
+              ..where((s) => s.spaceId.equals(spaceId) & s.deletedAt.isNull())
+              ..orderBy([
+                (s) => OrderingTerm.desc(s.settledAt),
+                (s) => OrderingTerm.desc(s.createdAt),
+              ]))
+            .get();
+
+        final txIds = txRows.map((t) => t.id).toList();
+        final paymentsByTx = <String, List<TransactionPaymentDbRow>>{};
+        final splitsByTx = <String, List<TransactionSplitDbRow>>{};
+
+        await _loadPaymentsAndSplits(txIds, paymentsByTx, splitsByTx);
+
+        final detailedEntries =
+            _buildDetailedLedgerEntries(txRows, paymentsByTx, splitsByTx);
+        final settlements = [
+          for (final row in settlementRows) _settlementFromRow(row),
+        ];
+
+        return (entries: detailedEntries, settlements: settlements);
+      });
+
+      final ledgerEntries = [
+        for (final entry in snapshot.entries) entry.toLedgerEntry(),
+      ];
+      final settlementInputs = [
+        for (final s in snapshot.settlements)
+          SettlementRecordInput(
+            fromPersonId: s.fromPersonId,
+            toPersonId: s.toPersonId,
+            amountMinor: s.amountMinor,
+          ),
+      ];
+      final detailedSettlements = [
+        for (final s in snapshot.settlements)
+          DetailedSettlementInput(
+            settlementId: s.id,
+            fromPersonId: s.fromPersonId,
+            toPersonId: s.toPersonId,
+            amountMinor: s.amountMinor,
+            settledAtMs: s.settledAtMs,
+            note: s.note,
+          ),
+      ];
+
+      return SpaceBalanceDetails(
+        directBreakdowns: SettlementEngine.directPairwiseBreakdown(
+          snapshot.entries,
+          detailedSettlements,
+        ),
+        transactionTraces:
+            SettlementEngine.traceTransactions(snapshot.entries),
+        settlements: snapshot.settlements,
+        balances: SettlementEngine.computeNetBalances(
+          ledgerEntries,
+          settlementInputs,
+        ),
+      );
+    });
+  }
+
   /// Uses [SettlementEngine.directPairwise] per non-deleted space so that
   /// cross-space summaries ("Rohan owes you ₹X") preserve true 1-on-1 pairwise
   /// attribution instead of rerouting debts across third parties.
@@ -428,12 +497,12 @@ class DriftSettlementRepository implements SettlementRepository {
     }
   }
 
-  List<SettlementLedgerEntry> _buildLedgerEntries(
+  List<DetailedLedgerEntry> _buildDetailedLedgerEntries(
     List<TransactionDbRow> txRows,
     Map<String, List<TransactionPaymentDbRow>> paymentsByTx,
     Map<String, List<TransactionSplitDbRow>> splitsByTx,
   ) {
-    final entries = <SettlementLedgerEntry>[];
+    final entries = <DetailedLedgerEntry>[];
     for (final tx in txRows) {
       if (tx.type != TransactionType.expense.name &&
           tx.type != TransactionType.iou.name) {
@@ -459,10 +528,32 @@ class DriftSettlementRepository implements SettlementRepository {
       }
 
       entries.add(
-        SettlementLedgerEntry(paidMinor: paidMinor, owedMinor: owedMinor),
+        DetailedLedgerEntry(
+          transactionId: tx.id,
+          title: tx.title,
+          occurredAtMs: tx.occurredAt,
+          totalAmountMinor: tx.amountMinor,
+          paidMinor: paidMinor,
+          owedMinor: owedMinor,
+        ),
       );
     }
     return entries;
+  }
+
+  List<SettlementLedgerEntry> _buildLedgerEntries(
+    List<TransactionDbRow> txRows,
+    Map<String, List<TransactionPaymentDbRow>> paymentsByTx,
+    Map<String, List<TransactionSplitDbRow>> splitsByTx,
+  ) {
+    return [
+      for (final entry in _buildDetailedLedgerEntries(
+        txRows,
+        paymentsByTx,
+        splitsByTx,
+      ))
+        entry.toLedgerEntry(),
+    ];
   }
 
   SyncMetadata _syncFromSettlement(SettlementDbRow row) => syncFromColumns(

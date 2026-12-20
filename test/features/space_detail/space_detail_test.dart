@@ -779,6 +779,143 @@ void main() {
     );
 
     testWidgets(
+      '6-module space uses scrollable chip strip without truncation and switches tabs on tap',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final fullSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_six_modules',
+            title: 'Everything Space',
+            kind: SpaceKind.split,
+            currencyCode: 'INR',
+            dateMs: now,
+            enabledModules: SpaceModule.values.toSet(),
+            sync: SyncMetadata.initial(nowMs: now),
+          ),
+          memberPersonIds: [selfPersonId],
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            SpaceDetailPage(
+              spaceId: fullSpace.id,
+              spaceRepository: spaceRepo,
+              transactionRepository: txRepo,
+              settlementRepository: settlementRepo,
+              planRepository: planRepo,
+              budgetRepository: budgetRepo,
+              categoryRepository: categoryRepo,
+              personRepository: personRepo,
+              preferencesRepository: prefsRepo,
+              sheetRepository: sheetRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Everything Space'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(SlidingSegmentedControl<SpaceModule>), findsNothing);
+
+        final expectedLabels = [
+          'Activity',
+          'Balances',
+          'Sheet',
+          'Plan',
+          'Budgets',
+          'Insights',
+        ];
+        for (final label in expectedLabels) {
+          final labelFinder = find.text(label);
+          expect(labelFinder, findsOneWidget);
+          final textWidget = tester.widget<Text>(labelFinder);
+          expect(textWidget.softWrap, isFalse);
+          expect(textWidget.maxLines, 1);
+          expect(textWidget.overflow, isNot(TextOverflow.ellipsis));
+        }
+
+        await tester.ensureVisible(find.text('Insights'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Insights'));
+        await tester.pumpAndSettle();
+        expect(find.byType(FloatingActionButton), findsNothing);
+
+        await tester.ensureVisible(find.text('Budgets'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Budgets'));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Add budget'), findsOneWidget);
+
+        expect(tester.takeException(), isNull);
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'Activity swipe-to-delete asks for confirmation before removing entry',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        await addExpense(
+          id: 'tx_swipe_confirm',
+          spaceId: defaultPersonalSpaceId,
+          title: 'Metro pass',
+          amountMinor: 50000, // ₹500
+          categoryId: 'cat_travel',
+          occurredAtMs: now,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            SpaceDetailPage(
+              spaceId: defaultPersonalSpaceId,
+              spaceRepository: spaceRepo,
+              transactionRepository: txRepo,
+              settlementRepository: settlementRepo,
+              planRepository: planRepo,
+              budgetRepository: budgetRepo,
+              categoryRepository: categoryRepo,
+              personRepository: personRepo,
+              preferencesRepository: prefsRepo,
+              sheetRepository: sheetRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Metro pass'));
+        await tester.pumpAndSettle();
+
+        final dismissible = find.byKey(const ValueKey('activity_tx_tx_swipe_confirm'));
+
+        // First swipe -> cancel keeps the entry.
+        await tester.drag(dismissible, const Offset(-500, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('Delete entry?'), findsOneWidget);
+        await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.text('Metro pass'), findsOneWidget);
+
+        // Second swipe -> confirm removes the entry.
+        await tester.drag(dismissible, const Offset(-500, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('Delete entry?'), findsOneWidget);
+        await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+        await tester.pumpAndSettle();
+
+        final remaining = await tester.runAsync(
+          () => txRepo.watchSpaceTransactions(defaultPersonalSpaceId).first,
+        );
+        expect(remaining, isEmpty);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
       'Collection space Sheet tab exports CSV and single-space v2 JSON',
       (tester) async {
         final now = DateTime.now().millisecondsSinceEpoch;
@@ -968,6 +1105,68 @@ void main() {
       expect(find.text('₹2,000 / ₹5,000'), findsOneWidget);
       expect(find.text('₹3,000 left'), findsOneWidget);
       expect(find.text('40%'), findsOneWidget);
+
+      await disposeWidgetTree(tester);
+    });
+
+    testWidgets('swipe-to-delete asks for confirmation before deleting budget',
+        (tester) async {
+      final space = (await spaceRepo.getSpaceById(defaultPersonalSpaceId))!;
+      final categories =
+          await tester.runAsync(() => categoryRepo.watchCategories().first) ??
+          const <Category>[];
+      final categoriesById = {for (final c in categories) c.id: c};
+      final now = DateTime.now().toUtc();
+      final sync = SyncMetadata.initial(nowMs: now.millisecondsSinceEpoch);
+
+      await budgetRepo.saveBudget(
+        Budget(
+          id: 'budget_confirm_test',
+          spaceId: space.id,
+          categoryId: 'cat_food',
+          limitMinor: 500000,
+          period: BudgetPeriod.monthly,
+          sync: sync,
+        ),
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          Scaffold(
+            body: BudgetsTab(
+              space: space,
+              categoriesById: categoriesById,
+              budgetRepo: budgetRepo,
+              initialMonthKey: monthKeyOf(now),
+            ),
+          ),
+        ),
+      );
+
+      await pumpUntilFound(tester, find.text('Food & Dining'));
+      await tester.pumpAndSettle();
+
+      final dismissible = find.byKey(const ValueKey('budget_budget_confirm_test'));
+
+      // Cancel keeps budget.
+      await tester.drag(dismissible, const Offset(-500, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete budget?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Food & Dining'), findsOneWidget);
+
+      // Confirm deletes budget.
+      await tester.drag(dismissible, const Offset(-500, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('Delete budget?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await tester.pumpAndSettle();
+
+      final remaining = await tester.runAsync(
+        () => budgetRepo.watchBudgets(space.id, monthKey: monthKeyOf(now)).first,
+      );
+      expect(remaining, isEmpty);
 
       await disposeWidgetTree(tester);
     });

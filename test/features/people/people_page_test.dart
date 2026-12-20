@@ -716,5 +716,11 @@ class _FailingBalanceSettlementRepository implements SettlementRepository {
       );
 
   @override
+  Stream<SpaceBalanceDetails> watchSpaceBalanceDetails(String spaceId) =>
+      Stream<SpaceBalanceDetails>.error(
+        Exception('db failure'),
+      );
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

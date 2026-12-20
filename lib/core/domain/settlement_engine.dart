@@ -64,6 +64,212 @@ class SettlementRecordInput extends Equatable {
   List<Object?> get props => [fromPersonId, toPersonId, amountMinor];
 }
 
+/// An expense or IOU ledger entry carrying metadata needed for transfer traces
+/// and pairwise breakdowns.
+class DetailedLedgerEntry extends Equatable {
+  final String transactionId;
+  final String title;
+  final int occurredAtMs;
+  final int totalAmountMinor;
+  final Map<String, int> paidMinor;
+  final Map<String, int> owedMinor;
+
+  const DetailedLedgerEntry({
+    required this.transactionId,
+    required this.title,
+    required this.occurredAtMs,
+    required this.totalAmountMinor,
+    required this.paidMinor,
+    required this.owedMinor,
+  });
+
+  SettlementLedgerEntry toLedgerEntry() => SettlementLedgerEntry(
+        paidMinor: paidMinor,
+        owedMinor: owedMinor,
+      );
+
+  @override
+  List<Object?> get props => [
+        transactionId,
+        title,
+        occurredAtMs,
+        totalAmountMinor,
+        paidMinor,
+        owedMinor,
+      ];
+}
+
+/// A recorded settlement payment carrying metadata needed for pairwise
+/// breakdowns.
+class DetailedSettlementInput extends Equatable {
+  final String settlementId;
+  final String fromPersonId;
+  final String toPersonId;
+  final int amountMinor;
+  final int settledAtMs;
+  final String? note;
+
+  const DetailedSettlementInput({
+    required this.settlementId,
+    required this.fromPersonId,
+    required this.toPersonId,
+    required this.amountMinor,
+    required this.settledAtMs,
+    this.note,
+  });
+
+  @override
+  List<Object?> get props => [
+        settlementId,
+        fromPersonId,
+        toPersonId,
+        amountMinor,
+        settledAtMs,
+        note,
+      ];
+}
+
+/// A single directed obligation attributed from an expense entry.
+class PaymentObligation extends Equatable {
+  final String fromPersonId;
+  final String toPersonId;
+  final int amountMinor;
+
+  const PaymentObligation({
+    required this.fromPersonId,
+    required this.toPersonId,
+    required this.amountMinor,
+  });
+
+  @override
+  List<Object?> get props => [fromPersonId, toPersonId, amountMinor];
+}
+
+/// Per-transaction trace showing payments, splits, and attributed obligations.
+class TransactionTransferTrace extends Equatable {
+  final String transactionId;
+  final String title;
+  final int occurredAtMs;
+  final int totalAmountMinor;
+  final Map<String, int> paidMinor;
+  final Map<String, int> owedMinor;
+  final List<PaymentObligation> obligations;
+
+  const TransactionTransferTrace({
+    required this.transactionId,
+    required this.title,
+    required this.occurredAtMs,
+    required this.totalAmountMinor,
+    required this.paidMinor,
+    required this.owedMinor,
+    required this.obligations,
+  });
+
+  @override
+  List<Object?> get props => [
+        transactionId,
+        title,
+        occurredAtMs,
+        totalAmountMinor,
+        paidMinor,
+        owedMinor,
+        obligations,
+      ];
+}
+
+/// Kind of contribution affecting a direct pairwise transfer balance.
+enum DirectContributionKind {
+  expenseOwed,
+  expenseOffset,
+  settlementPaid,
+  settlementReceived,
+}
+
+/// A single expense obligation or settlement contributing to a direct transfer.
+class DirectContributionItem extends Equatable {
+  final String sourceId;
+  final String title;
+  final int timestampMs;
+  final DirectContributionKind kind;
+  final int signedDeltaMinor;
+  final int? sourceTotalMinor;
+  final String? note;
+
+  const DirectContributionItem({
+    required this.sourceId,
+    required this.title,
+    required this.timestampMs,
+    required this.kind,
+    required this.signedDeltaMinor,
+    this.sourceTotalMinor,
+    this.note,
+  });
+
+  @override
+  List<Object?> get props => [
+        sourceId,
+        title,
+        timestampMs,
+        kind,
+        signedDeltaMinor,
+        sourceTotalMinor,
+        note,
+      ];
+}
+
+/// Full audit breakdown for a net direct pairwise [transfer].
+class DirectTransferBreakdown extends Equatable {
+  final DebtTransfer transfer;
+  final List<DirectContributionItem> items;
+  final int grossOwedMinor;
+  final int grossOffsetMinor;
+  final int settlementsPaidByFromMinor;
+  final int settlementsPaidByToMinor;
+
+  const DirectTransferBreakdown({
+    required this.transfer,
+    required this.items,
+    required this.grossOwedMinor,
+    required this.grossOffsetMinor,
+    required this.settlementsPaidByFromMinor,
+    required this.settlementsPaidByToMinor,
+  });
+
+  @override
+  List<Object?> get props => [
+        transfer,
+        items,
+        grossOwedMinor,
+        grossOffsetMinor,
+        settlementsPaidByFromMinor,
+        settlementsPaidByToMinor,
+      ];
+}
+
+class _PairEvent {
+  final String sourceId;
+  final String title;
+  final int timestampMs;
+  final String fromPersonId;
+  final String toPersonId;
+  final int amountMinor;
+  final bool isSettlement;
+  final int sourceTotalMinor;
+  final String? note;
+
+  const _PairEvent({
+    required this.sourceId,
+    required this.title,
+    required this.timestampMs,
+    required this.fromPersonId,
+    required this.toPersonId,
+    required this.amountMinor,
+    required this.isSettlement,
+    required this.sourceTotalMinor,
+    this.note,
+  });
+}
+
 /// Debt balance aggregation, pairwise attribution, and minimum-transfer
 /// simplification engine.
 class SettlementEngine {
@@ -207,6 +413,114 @@ class SettlementEngine {
     return transfers;
   }
 
+  /// Attributes a single ledger [entry]'s owed shares across its payers,
+  /// excluding self-edges (`fromPersonId == toPersonId`) and zero amounts, and
+  /// sorting deterministically by `fromPersonId` then `toPersonId`.
+  static List<PaymentObligation> attributeEntry(SettlementLedgerEntry entry) {
+    var sumPaid = BigInt.zero;
+    for (final p in entry.paidMinor.entries) {
+      if (p.value < 0) {
+        throw const DomainValidationException(
+          'Paid amounts cannot be negative.',
+        );
+      }
+      sumPaid += BigInt.from(p.value);
+    }
+    var sumOwed = BigInt.zero;
+    for (final o in entry.owedMinor.entries) {
+      if (o.value < 0) {
+        throw const DomainValidationException(
+          'Owed amounts cannot be negative.',
+        );
+      }
+      sumOwed += BigInt.from(o.value);
+    }
+    if (sumPaid != sumOwed) {
+      throw DomainValidationException(
+        'Entry paid total ($sumPaid) must equal owed total ($sumOwed).',
+      );
+    }
+    if (sumPaid == BigInt.zero) {
+      return const [];
+    }
+
+    final payers = entry.paidMinor.entries.where((e) => e.value > 0).toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    final debtors = entry.owedMinor.entries.where((e) => e.value > 0).toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+
+    final obligations = <PaymentObligation>[];
+    void addObligation(String fromId, String toId, int amount) {
+      if (fromId == toId || amount == 0) {
+        return;
+      }
+      obligations.add(
+        PaymentObligation(
+          fromPersonId: fromId,
+          toPersonId: toId,
+          amountMinor: amount,
+        ),
+      );
+    }
+
+    if (payers.length == 1) {
+      final payerKey = payers.first.key;
+      for (final debtor in debtors) {
+        addObligation(debtor.key, payerKey, debtor.value);
+      }
+    } else if (debtors.length == 1) {
+      final debtorKey = debtors.first.key;
+      for (final payer in payers) {
+        addObligation(debtorKey, payer.key, payer.value);
+      }
+    } else {
+      final allocation = _controlledRoundBipartite(
+        debtorAmounts: [for (final d in debtors) d.value],
+        payerAmounts: [for (final p in payers) p.value],
+        total: sumPaid,
+      );
+      for (var i = 0; i < debtors.length; i++) {
+        for (var j = 0; j < payers.length; j++) {
+          final amount = allocation[i][j];
+          if (amount > 0) {
+            addObligation(debtors[i].key, payers[j].key, amount);
+          }
+        }
+      }
+    }
+
+    obligations.sort((a, b) {
+      final fromCmp = a.fromPersonId.compareTo(b.fromPersonId);
+      return fromCmp != 0 ? fromCmp : a.toPersonId.compareTo(b.toPersonId);
+    });
+    return obligations;
+  }
+
+  /// Computes per-transaction transfer traces sorted newest-first
+  /// (`occurredAtMs DESC`, tie-break `transactionId ASC`).
+  static List<TransactionTransferTrace> traceTransactions(
+    List<DetailedLedgerEntry> entries,
+  ) {
+    final traces = [
+      for (final entry in entries)
+        TransactionTransferTrace(
+          transactionId: entry.transactionId,
+          title: entry.title,
+          occurredAtMs: entry.occurredAtMs,
+          totalAmountMinor: entry.totalAmountMinor,
+          paidMinor: entry.paidMinor,
+          owedMinor: entry.owedMinor,
+          obligations: attributeEntry(entry.toLedgerEntry()),
+        ),
+    ]..sort((a, b) {
+        final timeCmp = b.occurredAtMs.compareTo(a.occurredAtMs);
+        return timeCmp != 0
+            ? timeCmp
+            : a.transactionId.compareTo(b.transactionId);
+      });
+    return traces;
+  }
+
   /// Computes direct pairwise transfers by attributing each entry's owed shares
   /// proportionally across that entry's payers, netting bidirectional edges,
   /// and subtracting recorded [settlements].
@@ -232,65 +546,8 @@ class SettlementEngine {
     }
 
     for (final entry in entries) {
-      var sumPaid = BigInt.zero;
-      for (final p in entry.paidMinor.entries) {
-        if (p.value < 0) {
-          throw const DomainValidationException(
-            'Paid amounts cannot be negative.',
-          );
-        }
-        sumPaid += BigInt.from(p.value);
-      }
-      var sumOwed = BigInt.zero;
-      for (final o in entry.owedMinor.entries) {
-        if (o.value < 0) {
-          throw const DomainValidationException(
-            'Owed amounts cannot be negative.',
-          );
-        }
-        sumOwed += BigInt.from(o.value);
-      }
-      if (sumPaid != sumOwed) {
-        throw DomainValidationException(
-          'Entry paid total ($sumPaid) must equal owed total ($sumOwed).',
-        );
-      }
-      if (sumPaid == BigInt.zero) {
-        continue;
-      }
-
-      final payers = entry.paidMinor.entries.where((e) => e.value > 0).toList()
-        ..sort((a, b) => a.key.compareTo(b.key));
-      final debtors = entry.owedMinor.entries.where((e) => e.value > 0).toList()
-        ..sort((a, b) => a.key.compareTo(b.key));
-
-      if (payers.length == 1) {
-        final payerKey = payers.first.key;
-        for (final debtor in debtors) {
-          addDebt(debtor.key, payerKey, debtor.value);
-        }
-        continue;
-      }
-      if (debtors.length == 1) {
-        final debtorKey = debtors.first.key;
-        for (final payer in payers) {
-          addDebt(debtorKey, payer.key, payer.value);
-        }
-        continue;
-      }
-
-      final allocation = _controlledRoundBipartite(
-        debtorAmounts: [for (final d in debtors) d.value],
-        payerAmounts: [for (final p in payers) p.value],
-        total: sumPaid,
-      );
-      for (var i = 0; i < debtors.length; i++) {
-        for (var j = 0; j < payers.length; j++) {
-          final amount = allocation[i][j];
-          if (amount > 0) {
-            addDebt(debtors[i].key, payers[j].key, amount);
-          }
-        }
+      for (final ob in attributeEntry(entry)) {
+        addDebt(ob.fromPersonId, ob.toPersonId, ob.amountMinor);
       }
     }
 
@@ -332,6 +589,172 @@ class SettlementEngine {
       return fromCmp != 0 ? fromCmp : a.toPersonId.compareTo(b.toPersonId);
     });
     return transfers;
+  }
+
+  /// Computes net direct pairwise transfers together with every contributing
+  /// expense obligation and settlement item, producing exact matches to
+  /// [directPairwise].
+  static List<DirectTransferBreakdown> directPairwiseBreakdown(
+    List<DetailedLedgerEntry> entries, [
+    List<DetailedSettlementInput> settlements = const [],
+  ]) {
+    // Key is ordered pair (a, b) with a < b; value > 0 means a owes b,
+    // value < 0 means b owes a.
+    final pairwiseNet = <(String, String), int>{};
+    final pairEvents = <(String, String), List<_PairEvent>>{};
+
+    (String, String) canonicalKey(String a, String b) =>
+        a.compareTo(b) < 0 ? (a, b) : (b, a);
+
+    void addDebt(String fromId, String toId, int amount) {
+      if (fromId == toId || amount == 0) {
+        return;
+      }
+      if (fromId.compareTo(toId) < 0) {
+        final key = (fromId, toId);
+        pairwiseNet[key] = (pairwiseNet[key] ?? 0) + amount;
+      } else {
+        final key = (toId, fromId);
+        pairwiseNet[key] = (pairwiseNet[key] ?? 0) - amount;
+      }
+    }
+
+    for (final entry in entries) {
+      for (final ob in attributeEntry(entry.toLedgerEntry())) {
+        addDebt(ob.fromPersonId, ob.toPersonId, ob.amountMinor);
+        final key = canonicalKey(ob.fromPersonId, ob.toPersonId);
+        pairEvents.putIfAbsent(key, () => []).add(
+          _PairEvent(
+            sourceId: entry.transactionId,
+            title: entry.title,
+            timestampMs: entry.occurredAtMs,
+            fromPersonId: ob.fromPersonId,
+            toPersonId: ob.toPersonId,
+            amountMinor: ob.amountMinor,
+            isSettlement: false,
+            sourceTotalMinor: entry.totalAmountMinor,
+          ),
+        );
+      }
+    }
+
+    for (final s in settlements) {
+      if (s.amountMinor < 0) {
+        throw const DomainValidationException(
+          'Settlement amounts cannot be negative.',
+        );
+      }
+      // `fromPersonId` paying `toPersonId` reduces what `fromPersonId` owes
+      // `toPersonId`.
+      addDebt(s.toPersonId, s.fromPersonId, s.amountMinor);
+      if (s.fromPersonId == s.toPersonId || s.amountMinor == 0) {
+        continue;
+      }
+      final key = canonicalKey(s.fromPersonId, s.toPersonId);
+      pairEvents.putIfAbsent(key, () => []).add(
+        _PairEvent(
+          sourceId: s.settlementId,
+          title: 'Settlement',
+          timestampMs: s.settledAtMs,
+          fromPersonId: s.fromPersonId,
+          toPersonId: s.toPersonId,
+          amountMinor: s.amountMinor,
+          isSettlement: true,
+          sourceTotalMinor: s.amountMinor,
+          note: s.note,
+        ),
+      );
+    }
+
+    final breakdowns = <DirectTransferBreakdown>[];
+    for (final entry in pairwiseNet.entries) {
+      final rawNet = entry.value;
+      if (rawNet == 0) {
+        continue;
+      }
+
+      final from = rawNet > 0 ? entry.key.$1 : entry.key.$2;
+      final to = rawNet > 0 ? entry.key.$2 : entry.key.$1;
+      final netAmount = rawNet.abs();
+
+      final items = <DirectContributionItem>[];
+      var grossOwedMinor = 0;
+      var grossOffsetMinor = 0;
+      var settlementsPaidByFromMinor = 0;
+      var settlementsPaidByToMinor = 0;
+
+      for (final event in pairEvents[entry.key] ?? const <_PairEvent>[]) {
+        final isFromToTo =
+            event.fromPersonId == from && event.toPersonId == to;
+        final DirectContributionKind kind;
+        final int signedDeltaMinor;
+
+        if (!event.isSettlement) {
+          if (isFromToTo) {
+            kind = DirectContributionKind.expenseOwed;
+            signedDeltaMinor = event.amountMinor;
+            grossOwedMinor += event.amountMinor;
+          } else {
+            kind = DirectContributionKind.expenseOffset;
+            signedDeltaMinor = -event.amountMinor;
+            grossOffsetMinor += event.amountMinor;
+          }
+        } else {
+          if (isFromToTo) {
+            kind = DirectContributionKind.settlementPaid;
+            signedDeltaMinor = -event.amountMinor;
+            settlementsPaidByFromMinor += event.amountMinor;
+          } else {
+            kind = DirectContributionKind.settlementReceived;
+            signedDeltaMinor = event.amountMinor;
+            settlementsPaidByToMinor += event.amountMinor;
+          }
+        }
+
+        items.add(
+          DirectContributionItem(
+            sourceId: event.sourceId,
+            title: event.title,
+            timestampMs: event.timestampMs,
+            kind: kind,
+            signedDeltaMinor: signedDeltaMinor,
+            sourceTotalMinor: event.sourceTotalMinor,
+            note: event.note,
+          ),
+        );
+      }
+
+      items.sort((a, b) {
+        final timeCmp = a.timestampMs.compareTo(b.timestampMs);
+        if (timeCmp != 0) return timeCmp;
+        final idCmp = a.sourceId.compareTo(b.sourceId);
+        return idCmp != 0 ? idCmp : a.kind.index.compareTo(b.kind.index);
+      });
+
+      breakdowns.add(
+        DirectTransferBreakdown(
+          transfer: DebtTransfer(
+            fromPersonId: from,
+            toPersonId: to,
+            amountMinor: netAmount,
+          ),
+          items: items,
+          grossOwedMinor: grossOwedMinor,
+          grossOffsetMinor: grossOffsetMinor,
+          settlementsPaidByFromMinor: settlementsPaidByFromMinor,
+          settlementsPaidByToMinor: settlementsPaidByToMinor,
+        ),
+      );
+    }
+
+    breakdowns.sort((a, b) {
+      final fromCmp =
+          a.transfer.fromPersonId.compareTo(b.transfer.fromPersonId);
+      return fromCmp != 0
+          ? fromCmp
+          : a.transfer.toPersonId.compareTo(b.transfer.toPersonId);
+    });
+    return breakdowns;
   }
 
   static List<DebtTransfer> _greedyMatch(List<({String id, int net})> group) {

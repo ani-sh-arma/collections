@@ -705,6 +705,38 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     };
   }
 
+  bool _shouldUseScrollableModuleStrip(
+    BuildContext context,
+    List<SpaceModule> modules,
+    double maxWidth,
+  ) {
+    if (modules.length > 3) return true;
+    final availablePerSegment =
+        (maxWidth - AppSpacing.lg * 2 - 6) / modules.length;
+    if (availablePerSegment <= 0) return true;
+
+    final baseStyle = Theme.of(context).textTheme.labelMedium ??
+        const TextStyle(fontSize: 12);
+    final labelStyle = baseStyle.copyWith(fontWeight: FontWeight.w600);
+    final textScaler = MediaQuery.textScalerOf(context);
+    final textDirection = Directionality.of(context);
+
+    for (final module in modules) {
+      final painter = TextPainter(
+        text: TextSpan(text: module.label, style: labelStyle),
+        maxLines: 1,
+        textDirection: textDirection,
+        textScaler: textScaler,
+      )..layout();
+      final requiredWidth = painter.width + AppSpacing.sm * 2 + 8;
+      painter.dispose();
+      if (requiredWidth > availablePerSegment) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Widget _buildModuleBody(
     Space space,
     SpaceModule module,
@@ -1041,29 +1073,43 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                 ),
               ),
             ),
-          if (modules.length > 4)
-            _ScrollableModuleStrip(
-              modules: modules,
-              activeModule: activeModule,
-              onSelect: (module) => unawaited(_selectModule(modules, module)),
-            )
-          else if (modules.length > 1)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.xs,
-                AppSpacing.lg,
-                AppSpacing.xs,
-              ),
-              child: SlidingSegmentedControl<SpaceModule>(
-                options: [
-                  for (final module in modules)
-                    SegmentOption(value: module, label: module.label),
-                ],
-                selected: activeModule,
-                pageOffset: _pageOffset.clamp(0.0, (modules.length - 1).toDouble()),
-                onChanged: (module) => unawaited(_selectModule(modules, module)),
-              ),
+          if (modules.length > 1)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                if (_shouldUseScrollableModuleStrip(
+                  context,
+                  modules,
+                  constraints.maxWidth,
+                )) {
+                  return _ScrollableModuleStrip(
+                    modules: modules,
+                    activeModule: activeModule,
+                    onSelect: (module) =>
+                        unawaited(_selectModule(modules, module)),
+                  );
+                }
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.lg,
+                    AppSpacing.xs,
+                    AppSpacing.lg,
+                    AppSpacing.xs,
+                  ),
+                  child: SlidingSegmentedControl<SpaceModule>(
+                    options: [
+                      for (final module in modules)
+                        SegmentOption(value: module, label: module.label),
+                    ],
+                    selected: activeModule,
+                    pageOffset: _pageOffset.clamp(
+                      0.0,
+                      (modules.length - 1).toDouble(),
+                    ),
+                    onChanged: (module) =>
+                        unawaited(_selectModule(modules, module)),
+                  ),
+                );
+              },
             ),
           Expanded(
             child: modules.length == 1
@@ -1096,7 +1142,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   }
 }
 
-class _ScrollableModuleStrip extends StatelessWidget {
+class _ScrollableModuleStrip extends StatefulWidget {
   final List<SpaceModule> modules;
   final SpaceModule activeModule;
   final ValueChanged<SpaceModule> onSelect;
@@ -1108,63 +1154,111 @@ class _ScrollableModuleStrip extends StatelessWidget {
   });
 
   @override
+  State<_ScrollableModuleStrip> createState() => _ScrollableModuleStripState();
+}
+
+class _ScrollableModuleStripState extends State<_ScrollableModuleStrip> {
+  final Map<SpaceModule, GlobalKey> _chipKeys = <SpaceModule, GlobalKey>{};
+
+  GlobalKey _keyFor(SpaceModule module) =>
+      _chipKeys.putIfAbsent(module, GlobalKey.new);
+
+  @override
+  void didUpdateWidget(covariant _ScrollableModuleStrip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeModule != widget.activeModule) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final targetContext = _chipKeys[widget.activeModule]?.currentContext;
+        if (targetContext == null) return;
+        Scrollable.ensureVisible(
+          targetContext,
+          duration: AppMotion.effective(context, AppMotion.standard),
+          curve: AppMotion.easeOut,
+          alignment: 0.5,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.explicit,
+        );
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = context.palette;
     final theme = Theme.of(context);
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        AppSpacing.xs,
-        AppSpacing.lg,
-        AppSpacing.xs,
-      ),
-      child: Row(
-        children: [
-          for (var i = 0; i < modules.length; i++) ...[
-            if (i > 0) const SizedBox(width: AppSpacing.xs + 2),
-            Semantics(
-              selected: modules[i] == activeModule,
-              button: true,
-              child: InkWell(
-                onTap: () => onSelect(modules[i]),
-                borderRadius: AppRadii.pillBorder,
-                child: AnimatedContainer(
-                  duration: AppMotion.effective(context, AppMotion.fast),
-                  curve: AppMotion.easeOut,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.md,
-                    vertical: AppSpacing.sm,
-                  ),
-                  decoration: BoxDecoration(
-                    color: modules[i] == activeModule
-                        ? palette.surface
-                        : palette.surfaceRaised,
-                    borderRadius: AppRadii.pillBorder,
-                    border: Border.all(
-                      color: modules[i] == activeModule
-                          ? palette.accent.withValues(alpha: 0.45)
-                          : palette.hairline,
+    return SizedBox(
+      width: double.infinity,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.xs,
+          AppSpacing.lg,
+          AppSpacing.xs,
+        ),
+        child: Row(
+          children: [
+            for (var i = 0; i < widget.modules.length; i++) ...[
+              if (i > 0) const SizedBox(width: AppSpacing.xs + 2),
+              Builder(
+                builder: (context) {
+                  final module = widget.modules[i];
+                  final isActive = module == widget.activeModule;
+                  return Semantics(
+                    key: _keyFor(module),
+                    selected: isActive,
+                    button: true,
+                    child: Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: () {
+                          AppHaptics.selection();
+                          widget.onSelect(module);
+                        },
+                        borderRadius: AppRadii.pillBorder,
+                        child: AnimatedContainer(
+                          duration: AppMotion.effective(context, AppMotion.fast),
+                          curve: AppMotion.easeOut,
+                          constraints: const BoxConstraints(minHeight: 38),
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.md,
+                            vertical: AppSpacing.xs + 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isActive
+                                ? palette.accentSubtle
+                                : palette.surface,
+                            borderRadius: AppRadii.pillBorder,
+                            border: Border.all(
+                              color: isActive
+                                  ? palette.accent
+                                  : palette.hairline,
+                              width: isActive ? 1.2 : 1.0,
+                            ),
+                          ),
+                          child: Text(
+                            module.label,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: isActive
+                                  ? palette.accent
+                                  : palette.inkSecondary,
+                              fontWeight:
+                                  isActive ? FontWeight.w600 : FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                  child: Text(
-                    modules[i].label,
-                    maxLines: 1,
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: modules[i] == activeModule
-                          ? palette.inkPrimary
-                          : palette.inkSecondary,
-                      fontWeight: modules[i] == activeModule
-                          ? FontWeight.w600
-                          : FontWeight.w500,
-                    ),
-                  ),
-                ),
+                  );
+                },
               ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
