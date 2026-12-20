@@ -74,6 +74,11 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
   late final TextEditingController _targetController;
   late final TextEditingController _perMemberTargetController;
 
+  final FocusNode _titleFocusNode = FocusNode();
+  final FocusNode _descriptionFocusNode = FocusNode();
+  final FocusNode _targetFocusNode = FocusNode();
+  final FocusNode _perMemberFocusNode = FocusNode();
+
   late SpaceKind _kind;
   late String _currencyCode;
   late String _iconKey;
@@ -167,6 +172,10 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
     _descriptionController.dispose();
     _targetController.dispose();
     _perMemberTargetController.dispose();
+    _titleFocusNode.dispose();
+    _descriptionFocusNode.dispose();
+    _targetFocusNode.dispose();
+    _perMemberFocusNode.dispose();
     super.dispose();
   }
 
@@ -436,8 +445,10 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
             const SizedBox(height: AppSpacing.lg),
             TextField(
               controller: _titleController,
+              focusNode: _titleFocusNode,
               textCapitalization: TextCapitalization.sentences,
               textInputAction: TextInputAction.next,
+              onSubmitted: (_) => _descriptionFocusNode.requestFocus(),
               decoration: InputDecoration(
                 labelText: 'Name',
                 hintText: 'Goa trip, Durga Puja, Monthly budget',
@@ -452,8 +463,18 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _descriptionController,
+              focusNode: _descriptionFocusNode,
               textCapitalization: TextCapitalization.sentences,
-              textInputAction: TextInputAction.done,
+              textInputAction:
+                  showTarget ? TextInputAction.next : TextInputAction.done,
+              onSubmitted: (_) {
+                if (showTarget) {
+                  _targetFocusNode.requestFocus();
+                } else {
+                  _descriptionFocusNode.unfocus();
+                  FocusManager.instance.primaryFocus?.unfocus();
+                }
+              },
               maxLines: 2,
               minLines: 1,
               decoration: const InputDecoration(
@@ -465,7 +486,19 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
               const SizedBox(height: AppSpacing.md),
               TextField(
                 controller: _targetController,
+                focusNode: _targetFocusNode,
                 keyboardType: TextInputType.text,
+                textInputAction: showPerMember
+                    ? TextInputAction.next
+                    : TextInputAction.done,
+                onSubmitted: (_) {
+                  if (showPerMember) {
+                    _perMemberFocusNode.requestFocus();
+                  } else {
+                    _targetFocusNode.unfocus();
+                    FocusManager.instance.primaryFocus?.unfocus();
+                  }
+                },
                 decoration: InputDecoration(
                   labelText: _kind == SpaceKind.plan
                       ? 'Estimated budget'
@@ -485,7 +518,13 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
               const SizedBox(height: AppSpacing.md),
               TextField(
                 controller: _perMemberTargetController,
+                focusNode: _perMemberFocusNode,
                 keyboardType: TextInputType.text,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) {
+                  _perMemberFocusNode.unfocus();
+                  FocusManager.instance.primaryFocus?.unfocus();
+                },
                 decoration: InputDecoration(
                   labelText: 'Per-member target',
                   hintText: 'Optional',

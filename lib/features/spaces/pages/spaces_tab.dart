@@ -4,6 +4,7 @@ import 'package:collections/core/domain/exceptions.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/design/design.dart';
+import 'package:collections/features/common/confirm_delete_dialog.dart';
 import 'package:collections/features/common/enum_labels.dart';
 import 'package:collections/features/common/space_summary_tile.dart';
 import 'package:flutter/material.dart';
@@ -197,6 +198,14 @@ class _SpacesTabViewState extends State<_SpacesTabView> {
                     ),
                     onTap: () async {
                       Navigator.of(sheetContext).pop();
+                      if (!mounted) return;
+                      final confirmed = await showConfirmDeleteDialog(
+                        context,
+                        title: 'Move "${space.title}" to Trash?',
+                        message: 'You can restore this space later from Trash.',
+                        confirmLabel: 'Move to Trash',
+                      );
+                      if (!confirmed || !mounted) return;
                       await _softDeleteWithUndo(space);
                     },
                   ),

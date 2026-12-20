@@ -252,4 +252,429 @@ void main() {
       );
     });
   });
+
+  group('SettlementEngine.attributeEntry', () {
+    test('handles single payer and excludes self-edges and zero shares', () {
+      final obligations = SettlementEngine.attributeEntry(
+        const SettlementLedgerEntry(
+          paidMinor: {'alice': 3000},
+          owedMinor: {'charlie': 1000, 'alice': 1000, 'bob': 1000, 'dan': 0},
+        ),
+      );
+
+      expect(
+        obligations,
+        const [
+          PaymentObligation(
+            fromPersonId: 'bob',
+            toPersonId: 'alice',
+            amountMinor: 1000,
+          ),
+          PaymentObligation(
+            fromPersonId: 'charlie',
+            toPersonId: 'alice',
+            amountMinor: 1000,
+          ),
+        ],
+      );
+    });
+
+    test('handles single debtor across multiple payers sorted deterministically', () {
+      final obligations = SettlementEngine.attributeEntry(
+        const SettlementLedgerEntry(
+          paidMinor: {'zoe': 400, 'amy': 600, 'bob': 0},
+          owedMinor: {'dan': 1000},
+        ),
+      );
+
+      expect(
+        obligations,
+        const [
+          PaymentObligation(
+            fromPersonId: 'dan',
+            toPersonId: 'amy',
+            amountMinor: 600,
+          ),
+          PaymentObligation(
+            fromPersonId: 'dan',
+            toPersonId: 'zoe',
+            amountMinor: 400,
+          ),
+        ],
+      );
+    });
+
+    test('conserves multi-payer controlled rounding and excludes self-paid', () {
+      final entry = const SettlementLedgerEntry(
+        paidMinor: {'p1': 10, 'p2': 10, 'p3': 10},
+        owedMinor: {'d1': 10, 'd2': 10, 'd3': 10},
+      );
+      final obligations = SettlementEngine.attributeEntry(entry);
+
+      final impliedNet = <String, int>{};
+      for (final ob in obligations) {
+        expect(ob.fromPersonId, isNot(ob.toPersonId));
+        expect(ob.amountMinor, greaterThan(0));
+        impliedNet[ob.fromPersonId] =
+            (impliedNet[ob.fromPersonId] ?? 0) - ob.amountMinor;
+        impliedNet[ob.toPersonId] =
+            (impliedNet[ob.toPersonId] ?? 0) + ob.amountMinor;
+      }
+      for (final b in SettlementEngine.computeNetBalances([entry])) {
+        expect(impliedNet[b.personId] ?? 0, b.netMinor);
+      }
+
+      // Self-paid expense produces zero obligations.
+      expect(
+        SettlementEngine.attributeEntry(
+          const SettlementLedgerEntry(
+            paidMinor: {'alice': 500},
+            owedMinor: {'alice': 500},
+          ),
+        ),
+        isEmpty,
+      );
+    });
+
+    test('rejects negative amounts and unbalanced entries', () {
+      expect(
+        () => SettlementEngine.attributeEntry(
+          const SettlementLedgerEntry(
+            paidMinor: {'a': -10},
+            owedMinor: {'b': -10},
+          ),
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+      expect(
+        () => SettlementEngine.attributeEntry(
+          const SettlementLedgerEntry(
+            paidMinor: {'a': 100},
+            owedMinor: {'b': -10, 'c': 110},
+          ),
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+      expect(
+        () => SettlementEngine.attributeEntry(
+          const SettlementLedgerEntry(
+            paidMinor: {'a': 100},
+            owedMinor: {'b': 90},
+          ),
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+      expect(
+        SettlementEngine.attributeEntry(
+          const SettlementLedgerEntry(
+            paidMinor: {'a': 0},
+            owedMinor: {'b': 0},
+          ),
+        ),
+        isEmpty,
+      );
+    });
+  });
+
+  group('SettlementEngine.traceTransactions', () {
+    test('returns traces sorted newest-first with tie-break on transactionId ASC', () {
+      final entries = const [
+        DetailedLedgerEntry(
+          transactionId: 'tx_old',
+          title: 'Breakfast',
+          occurredAtMs: 1000,
+          totalAmountMinor: 500,
+          paidMinor: {'alice': 500},
+          owedMinor: {'alice': 500},
+        ),
+        DetailedLedgerEntry(
+          transactionId: 'tx_b',
+          title: 'Hotel',
+          occurredAtMs: 2000,
+          totalAmountMinor: 1000,
+          paidMinor: {'a': 600, 'b': 400},
+          owedMinor: {'a': 500, 'b': 200, 'c': 300},
+        ),
+        DetailedLedgerEntry(
+          transactionId: 'tx_a',
+          title: 'Cab',
+          occurredAtMs: 2000,
+          totalAmountMinor: 600,
+          paidMinor: {'alice': 600},
+          owedMinor: {'bob': 600},
+        ),
+      ];
+
+      final traces = SettlementEngine.traceTransactions(entries);
+      expect(
+        traces.map((t) => t.transactionId).toList(),
+        const ['tx_a', 'tx_b', 'tx_old'],
+      );
+
+      // Multi-payer allocations match attributeEntry exactly.
+      expect(
+        traces[1].obligations,
+        const [
+          PaymentObligation(
+            fromPersonId: 'a',
+            toPersonId: 'b',
+            amountMinor: 200,
+          ),
+          PaymentObligation(
+            fromPersonId: 'b',
+            toPersonId: 'a',
+            amountMinor: 120,
+          ),
+          PaymentObligation(
+            fromPersonId: 'c',
+            toPersonId: 'a',
+            amountMinor: 180,
+          ),
+          PaymentObligation(
+            fromPersonId: 'c',
+            toPersonId: 'b',
+            amountMinor: 120,
+          ),
+        ],
+      );
+
+      // Self-paid expense has empty obligations.
+      expect(traces[2].obligations, isEmpty);
+      expect(traces[2].totalAmountMinor, 500);
+    });
+  });
+
+  group('SettlementEngine.directPairwiseBreakdown', () {
+    test('includes all four contribution kinds, preserves invariants, orders chronologically, and matches directPairwise', () {
+      // Final direction for pair (a, b): b owes a!
+      // - tx_1 (t=100): a pays 1000 for b -> b->a +1000 (expenseOwed)
+      // - tx_2 (t=200): b pays 400 for a  -> a->b -400  (expenseOffset)
+      // - set_1 (t=300): b pays a 300     -> b->a -300  (settlementPaid)
+      // - set_2 (t=400): a pays b 100     -> a->b +100  (settlementReceived)
+      // Net: b owes a 1000 - 400 - 300 + 100 = 400.
+      //
+      // Pair (b, c) nets to 0 and must be omitted:
+      // - tx_3 (t=150): c pays 500 for b  -> b->c 500
+      // - set_3 (t=350): b pays c 500     -> cancels to 0
+      final entries = const [
+        DetailedLedgerEntry(
+          transactionId: 'tx_2',
+          title: 'Snacks',
+          occurredAtMs: 200,
+          totalAmountMinor: 400,
+          paidMinor: {'b': 400},
+          owedMinor: {'a': 400},
+        ),
+        DetailedLedgerEntry(
+          transactionId: 'tx_1',
+          title: 'Dinner',
+          occurredAtMs: 100,
+          totalAmountMinor: 1000,
+          paidMinor: {'a': 1000},
+          owedMinor: {'b': 1000},
+        ),
+        DetailedLedgerEntry(
+          transactionId: 'tx_3',
+          title: 'Tickets',
+          occurredAtMs: 150,
+          totalAmountMinor: 500,
+          paidMinor: {'c': 500},
+          owedMinor: {'b': 500},
+        ),
+      ];
+      final settlements = const [
+        DetailedSettlementInput(
+          settlementId: 'set_2',
+          fromPersonId: 'a',
+          toPersonId: 'b',
+          amountMinor: 100,
+          settledAtMs: 400,
+          note: 'Refund',
+        ),
+        DetailedSettlementInput(
+          settlementId: 'set_1',
+          fromPersonId: 'b',
+          toPersonId: 'a',
+          amountMinor: 300,
+          settledAtMs: 300,
+          note: 'UPI partial',
+        ),
+        DetailedSettlementInput(
+          settlementId: 'set_3',
+          fromPersonId: 'b',
+          toPersonId: 'c',
+          amountMinor: 500,
+          settledAtMs: 350,
+        ),
+        DetailedSettlementInput(
+          settlementId: 'set_self',
+          fromPersonId: 'a',
+          toPersonId: 'a',
+          amountMinor: 250,
+          settledAtMs: 500,
+        ),
+        DetailedSettlementInput(
+          settlementId: 'set_zero',
+          fromPersonId: 'a',
+          toPersonId: 'c',
+          amountMinor: 0,
+          settledAtMs: 600,
+        ),
+      ];
+
+      final breakdowns = SettlementEngine.directPairwiseBreakdown(
+        entries,
+        settlements,
+      );
+      final direct = SettlementEngine.directPairwise(
+        [for (final e in entries) e.toLedgerEntry()],
+        [
+          for (final s in settlements)
+            SettlementRecordInput(
+              fromPersonId: s.fromPersonId,
+              toPersonId: s.toPersonId,
+              amountMinor: s.amountMinor,
+            ),
+        ],
+      );
+
+      expect(
+        breakdowns.map((b) => b.transfer).toList(),
+        direct,
+      );
+      expect(breakdowns, hasLength(1));
+
+      final bd = breakdowns.single;
+      expect(
+        bd.transfer,
+        const DebtTransfer(fromPersonId: 'b', toPersonId: 'a', amountMinor: 400),
+      );
+      expect(bd.grossOwedMinor, 1000);
+      expect(bd.grossOffsetMinor, 400);
+      expect(bd.settlementsPaidByFromMinor, 300);
+      expect(bd.settlementsPaidByToMinor, 100);
+      expect(
+        bd.grossOwedMinor -
+            bd.grossOffsetMinor -
+            bd.settlementsPaidByFromMinor +
+            bd.settlementsPaidByToMinor,
+        bd.transfer.amountMinor,
+      );
+      expect(
+        bd.items.fold<int>(0, (acc, item) => acc + item.signedDeltaMinor),
+        bd.transfer.amountMinor,
+      );
+      expect(
+        bd.items,
+        const [
+          DirectContributionItem(
+            sourceId: 'tx_1',
+            title: 'Dinner',
+            timestampMs: 100,
+            kind: DirectContributionKind.expenseOwed,
+            signedDeltaMinor: 1000,
+            sourceTotalMinor: 1000,
+          ),
+          DirectContributionItem(
+            sourceId: 'tx_2',
+            title: 'Snacks',
+            timestampMs: 200,
+            kind: DirectContributionKind.expenseOffset,
+            signedDeltaMinor: -400,
+            sourceTotalMinor: 400,
+          ),
+          DirectContributionItem(
+            sourceId: 'set_1',
+            title: 'Settlement',
+            timestampMs: 300,
+            kind: DirectContributionKind.settlementPaid,
+            signedDeltaMinor: -300,
+            sourceTotalMinor: 300,
+            note: 'UPI partial',
+          ),
+          DirectContributionItem(
+            sourceId: 'set_2',
+            title: 'Settlement',
+            timestampMs: 400,
+            kind: DirectContributionKind.settlementReceived,
+            signedDeltaMinor: 100,
+            sourceTotalMinor: 100,
+            note: 'Refund',
+          ),
+        ],
+      );
+    });
+
+    test('matches directPairwise across multi-payer entries with bidirectional obligations', () {
+      final entries = const [
+        DetailedLedgerEntry(
+          transactionId: 'tx_multi',
+          title: 'Stay',
+          occurredAtMs: 500,
+          totalAmountMinor: 1000,
+          paidMinor: {'b': 400, 'a': 600},
+          owedMinor: {'a': 500, 'b': 200, 'c': 300},
+        ),
+        DetailedLedgerEntry(
+          transactionId: 'tx_a',
+          title: 'Coffee',
+          occurredAtMs: 500,
+          totalAmountMinor: 300,
+          paidMinor: {'b': 300},
+          owedMinor: {'a': 300},
+        ),
+      ];
+
+      final breakdowns = SettlementEngine.directPairwiseBreakdown(entries);
+      final direct = SettlementEngine.directPairwise(
+        [for (final e in entries) e.toLedgerEntry()],
+      );
+
+      expect(breakdowns.map((b) => b.transfer).toList(), direct);
+      for (final bd in breakdowns) {
+        expect(
+          bd.grossOwedMinor -
+              bd.grossOffsetMinor -
+              bd.settlementsPaidByFromMinor +
+              bd.settlementsPaidByToMinor,
+          bd.transfer.amountMinor,
+        );
+        expect(
+          bd.items.fold<int>(0, (acc, item) => acc + item.signedDeltaMinor),
+          bd.transfer.amountMinor,
+        );
+      }
+
+      // Pair (a, b) has tie timestamp 500: tx_a comes before tx_multi.
+      final ab = breakdowns.singleWhere(
+        (b) => b.transfer.fromPersonId == 'a' && b.transfer.toPersonId == 'b',
+      );
+      expect(ab.items.map((i) => i.sourceId).toList(), [
+        'tx_a',
+        'tx_multi',
+        'tx_multi',
+      ]);
+      expect(ab.grossOwedMinor, 500);
+      expect(ab.grossOffsetMinor, 120);
+      expect(ab.transfer.amountMinor, 380);
+    });
+
+    test('rejects negative settlement amounts', () {
+      expect(
+        () => SettlementEngine.directPairwiseBreakdown(
+          const [],
+          const [
+            DetailedSettlementInput(
+              settlementId: 's_bad',
+              fromPersonId: 'a',
+              toPersonId: 'b',
+              amountMinor: -50,
+              settledAtMs: 100,
+            ),
+          ],
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+    });
+  });
 }

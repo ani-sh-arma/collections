@@ -1,5 +1,30 @@
 import 'package:collections/core/domain/settlement_engine.dart';
 import 'package:collections/core/models/v2_models.dart';
+import 'package:equatable/equatable.dart';
+
+/// Atomic snapshot of a space's balance calculations, pairwise breakdowns,
+/// per-transaction traces, and recorded settlements.
+class SpaceBalanceDetails extends Equatable {
+  final List<DirectTransferBreakdown> directBreakdowns;
+  final List<TransactionTransferTrace> transactionTraces;
+  final List<Settlement> settlements;
+  final List<PersonBalance> balances;
+
+  const SpaceBalanceDetails({
+    required this.directBreakdowns,
+    required this.transactionTraces,
+    required this.settlements,
+    required this.balances,
+  });
+
+  @override
+  List<Object?> get props => [
+        directBreakdowns,
+        transactionTraces,
+        settlements,
+        balances,
+      ];
+}
 
 /// Persistence and reactive balance calculation contract for settlements.
 abstract interface class SettlementRepository {
@@ -23,6 +48,10 @@ abstract interface class SettlementRepository {
 
   /// Reactively computes direct pairwise debt transfers for [spaceId] using [SettlementEngine.directPairwise].
   Stream<List<DebtTransfer>> watchDirectTransfers(String spaceId);
+
+  /// Reactively computes an atomic snapshot of direct breakdowns, transaction
+  /// transfer traces, settlements, and net balances for [spaceId].
+  Stream<SpaceBalanceDetails> watchSpaceBalanceDetails(String spaceId);
 
   /// Reactively computes each non-deleted person's net balance relative to [selfPersonId]
   /// across all non-deleted spaces using per-space direct pairwise attribution.

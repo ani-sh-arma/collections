@@ -96,6 +96,8 @@ class _SpaceSettleSheet extends StatefulWidget {
 class _SpaceSettleSheetState extends State<_SpaceSettleSheet> {
   late final TextEditingController _amountController;
   final TextEditingController _noteController = TextEditingController();
+  final FocusNode _amountFocusNode = FocusNode();
+  final FocusNode _noteFocusNode = FocusNode();
 
   PaymentMethod _method = PaymentMethod.upi;
   bool _isSaving = false;
@@ -119,6 +121,8 @@ class _SpaceSettleSheetState extends State<_SpaceSettleSheet> {
     _copyResetTimer?.cancel();
     _amountController.dispose();
     _noteController.dispose();
+    _amountFocusNode.dispose();
+    _noteFocusNode.dispose();
     super.dispose();
   }
 
@@ -335,8 +339,10 @@ class _SpaceSettleSheetState extends State<_SpaceSettleSheet> {
             const SizedBox(height: AppSpacing.lg),
             TextField(
               controller: _amountController,
+              focusNode: _amountFocusNode,
               keyboardType: TextInputType.text,
               textInputAction: TextInputAction.next,
+              onSubmitted: (_) => _noteFocusNode.requestFocus(),
               style: AppTypography.amountLarge(palette),
               decoration: InputDecoration(
                 labelText: 'Amount',
@@ -386,8 +392,13 @@ class _SpaceSettleSheetState extends State<_SpaceSettleSheet> {
             const SizedBox(height: AppSpacing.md),
             TextField(
               controller: _noteController,
+              focusNode: _noteFocusNode,
               textCapitalization: TextCapitalization.sentences,
               textInputAction: TextInputAction.done,
+              onSubmitted: (_) {
+                _noteFocusNode.unfocus();
+                FocusManager.instance.primaryFocus?.unfocus();
+              },
               decoration: const InputDecoration(
                 labelText: 'Note (optional)',
                 hintText: 'Paid via GPay',

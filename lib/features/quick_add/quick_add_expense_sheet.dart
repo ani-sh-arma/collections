@@ -115,6 +115,11 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _noteController = TextEditingController();
 
+  final FocusNode _amountFocusNode = FocusNode();
+  final FocusNode _titleFocusNode = FocusNode();
+  final FocusNode _noteFocusNode = FocusNode();
+  bool _didRequestInitialFocus = false;
+
   final Map<String, TextEditingController> _splitControllers = {};
   final Map<String, TextEditingController> _payerControllers = {};
 
@@ -327,6 +332,14 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
       _subscribeMembers(_selectedSpaceId!);
     }
     _ensureSelfFallbackIfNeeded();
+
+    if (!_isEditing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _didRequestInitialFocus) return;
+        _didRequestInitialFocus = true;
+        _amountFocusNode.requestFocus();
+      });
+    }
   }
 
   Future<void> _loadExistingSpaceFallback(String spaceId) async {
@@ -367,6 +380,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
     _amountController.dispose();
     _titleController.dispose();
     _noteController.dispose();
+    _amountFocusNode.dispose();
+    _titleFocusNode.dispose();
+    _noteFocusNode.dispose();
     for (final controller in _splitControllers.values) {
       controller.dispose();
     }
@@ -1580,10 +1596,19 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                     TextField(
                       key: const Key('quick_add_title_field'),
                       controller: _titleController,
+                      focusNode: _titleFocusNode,
                       textCapitalization: TextCapitalization.sentences,
                       textInputAction: _showNoteField
                           ? TextInputAction.next
                           : TextInputAction.done,
+                      onSubmitted: (_) {
+                        if (_showNoteField) {
+                          _noteFocusNode.requestFocus();
+                        } else {
+                          _titleFocusNode.unfocus();
+                          FocusManager.instance.primaryFocus?.unfocus();
+                        }
+                      },
                       decoration: const InputDecoration(
                         labelText: 'Title',
                         hintText: 'What was this for?',
@@ -1596,8 +1621,13 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                         child: TextField(
                           key: const Key('quick_add_note_field'),
                           controller: _noteController,
+                          focusNode: _noteFocusNode,
                           textCapitalization: TextCapitalization.sentences,
                           textInputAction: TextInputAction.done,
+                          onSubmitted: (_) {
+                            _noteFocusNode.unfocus();
+                            FocusManager.instance.primaryFocus?.unfocus();
+                          },
                           maxLines: 2,
                           minLines: 1,
                           decoration: const InputDecoration(
@@ -1610,7 +1640,12 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                       Align(
                         alignment: Alignment.centerLeft,
                         child: TextButton.icon(
-                          onPressed: () => setState(() => _showNoteField = true),
+                          onPressed: () {
+                            setState(() => _showNoteField = true);
+                            WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (mounted) _noteFocusNode.requestFocus();
+                            });
+                          },
                           icon: const Icon(Icons.notes_rounded, size: 16),
                           label: const Text('Add note'),
                           style: TextButton.styleFrom(
@@ -1799,10 +1834,11 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
         TextField(
           key: const Key('quick_add_amount_field'),
           controller: _amountController,
-          autofocus: !_isEditing,
+          focusNode: _amountFocusNode,
           textAlign: TextAlign.center,
           keyboardType: TextInputType.text,
           textInputAction: TextInputAction.next,
+          onSubmitted: (_) => _titleFocusNode.requestFocus(),
           autocorrect: false,
           enableSuggestions: false,
           style: AppTypography.amountHero(palette),
@@ -2094,6 +2130,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                             keyboardType: const TextInputType.numberWithOptions(
                               decimal: true,
                             ),
+                            textInputAction: TextInputAction.done,
+                            onSubmitted: (_) =>
+                                FocusManager.instance.primaryFocus?.unfocus(),
                             style: AppTypography.amountSmall(palette).copyWith(
                               color: palette.inkPrimary,
                             ),
@@ -2211,6 +2250,8 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
             decimal: _splitMode != SplitMode.shares,
             signed: signed,
           ),
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => FocusManager.instance.primaryFocus?.unfocus(),
           style: AppTypography.amountSmall(palette).copyWith(
             color: palette.inkPrimary,
           ),

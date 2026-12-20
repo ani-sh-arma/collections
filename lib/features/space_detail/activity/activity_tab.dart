@@ -5,6 +5,7 @@ import 'package:collections/core/domain/domain.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/design/design.dart';
+import 'package:collections/features/common/confirm_delete_dialog.dart';
 import 'package:collections/features/common/date_labels.dart';
 import 'package:collections/features/common/enum_labels.dart';
 import 'package:collections/features/common/transaction_tile.dart';
@@ -432,6 +433,12 @@ class _ActivityTabState extends State<ActivityTab> {
                       : Dismissible(
                           key: ValueKey('activity_tx_${tx.id}'),
                           direction: DismissDirection.endToStart,
+                          confirmDismiss: (_) => showConfirmDeleteDialog(
+                            context,
+                            title: 'Delete entry?',
+                            message:
+                                'Delete "${tx.title}" (${Money(tx.amountMinor, tx.currencyCode).format(trimZeroDecimals: widget.trimZeroDecimals)})? You can restore it from Trash.',
+                          ),
                           onDismissed: (_) => _handleDismiss(details),
                           background: Container(
                             alignment: Alignment.centerRight,

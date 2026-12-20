@@ -312,6 +312,24 @@ void main() {
       await tester.tap(find.text('Move to Trash'));
       await tester.pumpAndSettle();
 
+      // Cancelling the confirmation dialog keeps the space.
+      expect(find.text('Move "Dinner night" to Trash?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+
+      final kept =
+          await tester.runAsync(() => spaceRepo.getSpaceById('sp-temp'));
+      expect(kept, isNotNull);
+
+      // Re-open actions and confirm Move to Trash.
+      await tester.longPress(find.text('Dinner night'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Move to Trash'));
+      await tester.pumpAndSettle();
+      expect(find.text('Move "Dinner night" to Trash?'), findsOneWidget);
+      await tester.tap(find.widgetWithText(FilledButton, 'Move to Trash'));
+      await tester.pumpAndSettle();
+
       expect(find.text('Moved "Dinner night" to Trash'), findsOneWidget);
       expect(find.text('Undo'), findsOneWidget);
 

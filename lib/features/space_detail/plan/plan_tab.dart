@@ -4,6 +4,7 @@ import 'package:collections/core/domain/domain.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/design/design.dart';
+import 'package:collections/features/common/confirm_delete_dialog.dart';
 import 'package:collections/features/common/date_labels.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -512,7 +513,14 @@ class _PlanTabState extends State<PlanTab> {
                   await _advanceStatus(item, nextStatus);
                   return false;
                 }
-                return true;
+                if (direction == DismissDirection.endToStart) {
+                  return showConfirmDeleteDialog(
+                    context,
+                    title: 'Delete plan item?',
+                    message: 'Delete "${item.title}" from this plan?',
+                  );
+                }
+                return false;
               },
               onDismissed: (direction) {
                 if (direction == DismissDirection.endToStart) {

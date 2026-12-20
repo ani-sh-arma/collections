@@ -241,7 +241,7 @@ void main() {
 
   group('BalancesTab', () {
     testWidgets(
-      'toggles between Simplified (1 transfer) and Direct (2 transfers) for A->B->C chain',
+      'shows only Simplified transfers and opens BalanceDetailsPage with Direct transfers via Full details button',
       (tester) async {
         // Alice owes Bob ₹500; Bob owes Charlie ₹500.
         await addSplitExpense(
@@ -274,13 +274,22 @@ void main() {
         await pumpUntilFound(tester, find.text('Alice pays Charlie'));
         await tester.pumpAndSettle();
 
+        expect(find.text('Simplified'), findsNothing);
+        expect(find.text('Direct'), findsNothing);
         expect(find.text('Alice pays Charlie'), findsOneWidget);
         expect(find.text('Alice pays Bob'), findsNothing);
         expect(find.text('Bob pays Charlie'), findsNothing);
+        expect(
+          find.byKey(const Key('balances_full_details_button')),
+          findsOneWidget,
+        );
 
-        await tester.tap(find.text('Direct'));
+        await tester.tap(find.byKey(const Key('balances_full_details_button')));
+        await pumpUntilFound(tester, find.byType(BalanceDetailsPage));
+        await pumpUntilFound(tester, find.text('Alice pays Bob'));
         await tester.pumpAndSettle();
 
+        expect(find.text('Balance details'), findsOneWidget);
         expect(find.text('Alice pays Bob'), findsOneWidget);
         expect(find.text('Bob pays Charlie'), findsOneWidget);
         expect(find.text('Alice pays Charlie'), findsNothing);
@@ -515,7 +524,7 @@ void main() {
     });
 
     testWidgets(
-      'isolates simplified stream error and falls back cleanly to Direct transfers',
+      'isolates simplified stream error and opens BalanceDetailsPage from View full details',
       (tester) async {
         await addSplitExpense(
           id: 'tx_unbal',
@@ -544,15 +553,85 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Could not simplify transfers'), findsOneWidget);
-        expect(find.text('Switch to Direct'), findsOneWidget);
+        expect(find.text('View full details'), findsOneWidget);
+        expect(
+          find.byKey(const Key('balances_full_details_button')),
+          findsOneWidget,
+        );
         expect(find.text('Member balances'), findsOneWidget);
         expect(find.text('Could not load balances'), findsNothing);
 
-        await tester.tap(find.text('Switch to Direct'));
+        await tester.tap(find.text('View full details'));
+        await pumpUntilFound(tester, find.byType(BalanceDetailsPage));
+        await pumpUntilFound(tester, find.text('Alice pays Bob'));
         await tester.pumpAndSettle();
 
-        expect(find.text('Could not simplify transfers'), findsNothing);
+        expect(find.text('Balance details'), findsOneWidget);
         expect(find.text('Alice pays Bob'), findsOneWidget);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'swipe-to-delete on settlement history asks confirmation and Undo restores it',
+      (tester) async {
+        final settlement = await settlementRepo.recordSettlement(
+          Settlement(
+            id: 'settle_confirm_del',
+            spaceId: tripSpace.id,
+            fromPersonId: alice.id,
+            toPersonId: bob.id,
+            amountMinor: 25000, // ₹250
+            paymentMethod: PaymentMethod.upi,
+            settledAtMs: nowMs,
+            sync: SyncMetadata.initial(nowMs: nowMs),
+          ),
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            BalancesTab(
+              space: tripSpace,
+              peopleById: peopleById,
+              settlementRepo: settlementRepo,
+              transactionRepo: txRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Settlement history'));
+        await tester.pumpAndSettle();
+
+        final dismissible = find.byKey(ValueKey('settlement_${settlement.id}'));
+        await tester.ensureVisible(dismissible);
+        await tester.pumpAndSettle();
+
+        // Cancel keeps the settlement.
+        await tester.drag(dismissible, const Offset(-500, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('Delete settlement?'), findsOneWidget);
+        await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.text('Alice paid Bob'), findsOneWidget);
+
+        // Confirm deletes the settlement and shows Undo SnackBar.
+        await tester.drag(dismissible, const Offset(-500, 0));
+        await tester.pumpAndSettle();
+        expect(find.text('Delete settlement?'), findsOneWidget);
+        await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+        await pumpUntilFound(tester, find.text('Settlement deleted'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Alice paid Bob'), findsNothing);
+        expect(find.text('Undo'), findsOneWidget);
+
+        // Undo restores the settlement.
+        await tester.tap(find.text('Undo'));
+        await pumpUntilFound(tester, find.text('Alice paid Bob'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Alice paid Bob'), findsOneWidget);
 
         await disposeWidgetTree(tester);
       },
@@ -612,6 +691,10 @@ class _SimplifiedErrorSettlementRepo implements SettlementRepository {
   @override
   Stream<List<DebtTransfer>> watchDirectTransfers(String spaceId) =>
       _delegate.watchDirectTransfers(spaceId);
+
+  @override
+  Stream<SpaceBalanceDetails> watchSpaceBalanceDetails(String spaceId) =>
+      _delegate.watchSpaceBalanceDetails(spaceId);
 
   @override
   Stream<List<PersonBalance>> watchSpaceBalances(String spaceId) =>
