@@ -24,4 +24,15 @@ class AppMotion {
   /// Whether animations are disabled at the platform or accessibility level.
   static bool isReduced(BuildContext context) =>
       MediaQuery.disableAnimationsOf(context);
+
+  /// Reads whether animations are disabled without registering a dependency
+  /// on [MediaQuery] (safe outside `build()`, e.g., route duration getters).
+  static bool isReducedNoDepend(BuildContext context) {
+    if (!context.mounted) return false;
+    return context
+            .getInheritedWidgetOfExactType<MediaQuery>()
+            ?.data
+            .disableAnimations ??
+        false;
+  }
 }

@@ -52,15 +52,18 @@ class PersonAvatar extends StatelessWidget {
         shape: BoxShape.circle,
         border: isSelf ? Border.all(color: palette.accent, width: 1.5) : null,
       ),
-      child: Text(
-        initials,
-        maxLines: 1,
-        style: TextStyle(
-          fontFamily: appFontFamily,
-          fontWeight: FontWeight.w600,
-          fontSize: (size * 0.36).clamp(10.0, 24.0),
-          height: 1.0,
-          color: tint.foreground,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          initials,
+          maxLines: 1,
+          style: TextStyle(
+            fontFamily: appFontFamily,
+            fontWeight: FontWeight.w600,
+            fontSize: (size * 0.36).clamp(10.0, 24.0),
+            height: 1.0,
+            color: tint.foreground,
+          ),
         ),
       ),
     );

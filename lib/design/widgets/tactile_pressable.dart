@@ -60,18 +60,22 @@ class _TactilePressableState extends State<TactilePressable> {
         ? ClipRRect(borderRadius: widget.borderRadius!, child: widget.child)
         : widget.child;
 
-    return GestureDetector(
-      behavior: widget.behavior,
-      onTapDown: _enabled ? (_) => _setPressed(true) : null,
-      onTapUp: _enabled ? (_) => _setPressed(false) : null,
-      onTapCancel: _enabled ? () => _setPressed(false) : null,
-      onTap: widget.onTap != null ? _handleTap : null,
-      onLongPress: widget.onLongPress != null ? _handleLongPress : null,
-      child: AnimatedScale(
-        scale: (_enabled && _pressed) ? widget.pressedScale : 1.0,
-        duration: AppMotion.effective(context, AppMotion.fast),
-        curve: AppMotion.easeOut,
-        child: child,
+    return Semantics(
+      button: true,
+      enabled: _enabled,
+      child: GestureDetector(
+        behavior: widget.behavior,
+        onTapDown: _enabled ? (_) => _setPressed(true) : null,
+        onTapUp: _enabled ? (_) => _setPressed(false) : null,
+        onTapCancel: _enabled ? () => _setPressed(false) : null,
+        onTap: widget.onTap != null ? _handleTap : null,
+        onLongPress: widget.onLongPress != null ? _handleLongPress : null,
+        child: AnimatedScale(
+          scale: (_enabled && _pressed) ? widget.pressedScale : 1.0,
+          duration: AppMotion.effective(context, AppMotion.fast),
+          curve: AppMotion.easeOut,
+          child: child,
+        ),
       ),
     );
   }

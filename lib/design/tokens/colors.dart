@@ -59,6 +59,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
   final Color inflow;
   final Color inflowSubtle;
   final Color outflow;
+  final Color onOutflow;
   final Color outflowSubtle;
   final Color planned;
   final Color plannedSubtle;
@@ -78,6 +79,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
     required this.inflow,
     required this.inflowSubtle,
     required this.outflow,
+    required this.onOutflow,
     required this.outflowSubtle,
     required this.planned,
     required this.plannedSubtle,
@@ -92,13 +94,14 @@ class AppPalette extends ThemeExtension<AppPalette> {
     hairline: Color(0xFF2C313A),
     inkPrimary: Color(0xFFF2F4F7),
     inkSecondary: Color(0xFF9AA2AE),
-    inkMuted: Color(0xFF666F7D),
+    inkMuted: Color(0xFF868F9E),
     accent: Color(0xFF5B8CFF),
     onAccent: Color(0xFFFFFFFF),
     accentSubtle: Color(0xFF1B2740),
     inflow: Color(0xFF34C78E),
     inflowSubtle: Color(0xFF152D25),
     outflow: Color(0xFFF06A6A),
+    onOutflow: Color(0xFF14171C),
     outflowSubtle: Color(0xFF331B1D),
     planned: Color(0xFFE5A93B),
     plannedSubtle: Color(0xFF312615),
@@ -113,13 +116,14 @@ class AppPalette extends ThemeExtension<AppPalette> {
     hairline: Color(0xFFE2E6EC),
     inkPrimary: Color(0xFF14171C),
     inkSecondary: Color(0xFF555E6B),
-    inkMuted: Color(0xFF8791A0),
+    inkMuted: Color(0xFF636D7C),
     accent: Color(0xFF2F6BFF),
     onAccent: Color(0xFFFFFFFF),
     accentSubtle: Color(0xFFE8F0FF),
     inflow: Color(0xFF16A36E),
     inflowSubtle: Color(0xFFE6F6EF),
     outflow: Color(0xFFDC4C4C),
+    onOutflow: Color(0xFFFFFFFF),
     outflowSubtle: Color(0xFFFCEAEA),
     planned: Color(0xFFC98A1A),
     plannedSubtle: Color(0xFFFBF3E2),
@@ -251,6 +255,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
     Color? inflow,
     Color? inflowSubtle,
     Color? outflow,
+    Color? onOutflow,
     Color? outflowSubtle,
     Color? planned,
     Color? plannedSubtle,
@@ -270,6 +275,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
       inflow: inflow ?? this.inflow,
       inflowSubtle: inflowSubtle ?? this.inflowSubtle,
       outflow: outflow ?? this.outflow,
+      onOutflow: onOutflow ?? this.onOutflow,
       outflowSubtle: outflowSubtle ?? this.outflowSubtle,
       planned: planned ?? this.planned,
       plannedSubtle: plannedSubtle ?? this.plannedSubtle,
@@ -300,6 +306,7 @@ class AppPalette extends ThemeExtension<AppPalette> {
       inflowSubtle:
           Color.lerp(inflowSubtle, other.inflowSubtle, t) ?? inflowSubtle,
       outflow: Color.lerp(outflow, other.outflow, t) ?? outflow,
+      onOutflow: Color.lerp(onOutflow, other.onOutflow, t) ?? onOutflow,
       outflowSubtle:
           Color.lerp(outflowSubtle, other.outflowSubtle, t) ?? outflowSubtle,
       planned: Color.lerp(planned, other.planned, t) ?? planned,

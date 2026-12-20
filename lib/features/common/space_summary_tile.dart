@@ -11,6 +11,7 @@ class SpaceSummaryTile extends StatelessWidget {
   final bool trimZeroDecimals;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onMoreTap;
 
   const SpaceSummaryTile({
     super.key,
@@ -18,6 +19,7 @@ class SpaceSummaryTile extends StatelessWidget {
     this.trimZeroDecimals = true,
     this.onTap,
     this.onLongPress,
+    this.onMoreTap,
   });
 
   String _subtitle() {
@@ -183,7 +185,27 @@ class SpaceSummaryTile extends StatelessWidget {
               ),
             ),
             const SizedBox(width: AppSpacing.md),
-            _trailing(palette, theme),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 132),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: _trailing(palette, theme),
+              ),
+            ),
+            if (onMoreTap != null) ...[
+              const SizedBox(width: AppSpacing.xs),
+              IconButton(
+                icon: Icon(
+                  Icons.more_vert_rounded,
+                  size: 18,
+                  color: palette.inkMuted,
+                ),
+                tooltip: 'Space actions',
+                visualDensity: VisualDensity.compact,
+                onPressed: onMoreTap,
+              ),
+            ],
           ],
         ),
       ),

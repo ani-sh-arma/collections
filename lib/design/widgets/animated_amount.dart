@@ -155,8 +155,16 @@ class _AnimatedAmountState extends State<AnimatedAmount> {
       final chars = formatted.characters.toList();
       final total = chars.length;
 
+      final mainAxisAlignment = switch (widget.textAlign) {
+        TextAlign.right || TextAlign.end => MainAxisAlignment.end,
+        TextAlign.center => MainAxisAlignment.center,
+        _ => MainAxisAlignment.start,
+      };
+
       content = Row(
         mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: mainAxisAlignment,
+        textDirection: TextDirection.ltr,
         crossAxisAlignment: CrossAxisAlignment.baseline,
         textBaseline: TextBaseline.alphabetic,
         children: [
