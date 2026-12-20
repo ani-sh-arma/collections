@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:collections/core/models/enums.dart';
 import 'package:collections/core/models/sheet_models.dart';
@@ -97,6 +98,10 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
   bool get _isLocked => widget.space.isLocked;
   bool get _isSerialColumn => widget.existing?.type == SheetColumnType.serial;
   bool get _isTypeLocked => _isSerialColumn || (widget.existing?.isFixed ?? false);
+  bool get _isSummedLocked =>
+      _isLocked ||
+      ((widget.existing?.isFixed ?? false) &&
+          widget.existing?.type == SheetColumnType.currency);
   bool get _canDelete =>
       _isEditing && !(widget.existing?.isFixed ?? true) && !_isLocked;
 
@@ -197,7 +202,9 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
         .replaceAll(RegExp(r'^_+|_+$'), '');
     final baseKey = normalized.isEmpty ? 'column' : normalized;
 
+    const reservedKeys = {'amount', 'online', 'serial'};
     final taken = <String>{
+      ...reservedKeys,
       for (final col in widget.existingColumns)
         if (col.id != widget.existing?.id) col.key.toLowerCase(),
     };
@@ -279,7 +286,10 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final theme = Theme.of(context);
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final bottomInset = math.max(
+      MediaQuery.viewInsetsOf(context).bottom,
+      MediaQuery.paddingOf(context).bottom,
+    );
     final animDuration = AppMotion.effective(context, AppMotion.fast);
 
     return Padding(
@@ -404,6 +414,15 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
                     ),
                 ],
               ),
+            if (_isEditing &&
+                !_isTypeLocked &&
+                widget.existing!.type != _type) ...[
+              const SizedBox(height: AppSpacing.sm),
+              const _SheetLockBanner(
+                message:
+                    'Changing column type clears existing values in this column.',
+              ),
+            ],
             AnimatedSize(
               duration: animDuration,
               curve: AppMotion.easeOut,
@@ -421,11 +440,14 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
                         child: SwitchListTile(
                           key: const ValueKey('sheet_column_summed_switch'),
                           title: const Text('Include in total'),
-                          subtitle: const Text(
-                            'Add this column into the collected total.',
+                          subtitle: Text(
+                            _isSummedLocked &&
+                                    (widget.existing?.isFixed ?? false)
+                                ? 'Always included in the collected total.'
+                                : 'Add this column into the collected total.',
                           ),
                           value: _isSummed,
-                          onChanged: _isLocked
+                          onChanged: _isSummedLocked
                               ? null
                               : (value) {
                                   unawaited(AppHaptics.selection());

@@ -116,9 +116,15 @@ class _BudgetsTabState extends State<BudgetsTab> {
     );
   }
 
+  bool get _isReadOnly => widget.space.isLocked || widget.space.isArchived;
+
   Future<void> _openForm({Budget? existing}) async {
-    if (widget.space.isLocked) {
-      _showSnackBar('Unlock this space to edit budgets.');
+    if (_isReadOnly) {
+      _showSnackBar(
+        widget.space.isArchived
+            ? 'This space is archived (read-only).'
+            : 'Unlock this space to edit budgets.',
+      );
       return;
     }
     await showBudgetFormSheet(
@@ -128,6 +134,20 @@ class _BudgetsTabState extends State<BudgetsTab> {
       currentMonthKey: _monthKey,
       existing: existing,
       budgetRepo: widget.budgetRepo,
+      trimZeroDecimals: widget.trimZeroDecimals,
+      onDeleted: (deleted) {
+        if (!mounted) return;
+        setState(() => _dismissedIds.add(deleted.id));
+        _showSnackBar(
+          'Budget deleted',
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () {
+              unawaited(_restoreBudget(deleted));
+            },
+          ),
+        );
+      },
     );
   }
 
@@ -226,11 +246,11 @@ class _BudgetsTabState extends State<BudgetsTab> {
             child: EmptyStateView(
               icon: Icons.savings_outlined,
               title: 'No budgets yet',
-              message: widget.space.isLocked
+              message: _isReadOnly
                   ? 'This space has no budgets set.'
                   : 'Set a monthly or total limit to track your spending.',
-              actionLabel: widget.space.isLocked ? null : 'Add budget',
-              onAction: widget.space.isLocked ? null : () => _openForm(),
+              actionLabel: _isReadOnly ? null : 'Add budget',
+              onAction: _isReadOnly ? null : () => _openForm(),
             ),
           )
         else
@@ -258,7 +278,7 @@ class _BudgetsTabState extends State<BudgetsTab> {
                     onTap: () => _openForm(existing: budget),
                   );
 
-                  final row = widget.space.isLocked
+                  final row = _isReadOnly
                       ? card
                       : Dismissible(
                           key: ValueKey('budget_${budget.id}'),
@@ -457,11 +477,17 @@ class _BudgetCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: AppSpacing.sm),
-                  Text(
-                    '$spentText / $limitText',
-                    style: AppTypography.amountSmall(palette).copyWith(
-                      color: palette.inkPrimary,
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        '$spentText / $limitText',
+                        style: AppTypography.amountSmall(palette).copyWith(
+                          color: palette.inkPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -530,6 +556,8 @@ Future<bool?> showBudgetFormSheet(
   required String currentMonthKey,
   Budget? existing,
   required BudgetRepository budgetRepo,
+  bool trimZeroDecimals = true,
+  ValueChanged<Budget>? onDeleted,
 }) {
   return showModalBottomSheet<bool>(
     context: context,
@@ -541,6 +569,8 @@ Future<bool?> showBudgetFormSheet(
       currentMonthKey: currentMonthKey,
       existing: existing,
       budgetRepo: budgetRepo,
+      trimZeroDecimals: trimZeroDecimals,
+      onDeleted: onDeleted,
     ),
   );
 }
@@ -551,6 +581,8 @@ class _BudgetFormSheet extends StatefulWidget {
   final String currentMonthKey;
   final Budget? existing;
   final BudgetRepository budgetRepo;
+  final bool trimZeroDecimals;
+  final ValueChanged<Budget>? onDeleted;
 
   const _BudgetFormSheet({
     required this.space,
@@ -558,6 +590,8 @@ class _BudgetFormSheet extends StatefulWidget {
     required this.currentMonthKey,
     this.existing,
     required this.budgetRepo,
+    this.trimZeroDecimals = true,
+    this.onDeleted,
   });
 
   @override
@@ -578,8 +612,9 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
   CurrencyInfo get _currency => CurrencyInfo.of(widget.space.currencyCode);
 
   List<Category> get _expenseCategories {
+    final existingCatId = widget.existing?.categoryId;
     final list = widget.categoriesById.values
-        .where((c) => c.kind != CategoryKind.income)
+        .where((c) => c.kind != CategoryKind.income || c.id == existingCatId)
         .toList();
     list.sort((a, b) {
       final pos = a.position.compareTo(b.position);
@@ -685,6 +720,36 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
     final existing = widget.existing;
     if (existing == null) return;
 
+    final palette = context.palette;
+    final categoryName = existing.categoryId == null
+        ? 'Overall budget'
+        : (widget.categoriesById[existing.categoryId]?.name ?? 'this budget');
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete budget?'),
+        content: Text(
+          'Remove the budget for "$categoryName"? You can undo this right after deleting.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: palette.outflow,
+              foregroundColor: palette.onOutflow,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
     setState(() {
       _saving = true;
       _error = null;
@@ -695,6 +760,7 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
       unawaited(AppHaptics.light());
       if (!mounted) return;
       Navigator.of(context).pop(true);
+      widget.onDeleted?.call(existing);
     } on SpaceLockedException {
       if (!mounted) return;
       setState(() {
@@ -720,13 +786,15 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
     final previewMinor = showPreview ? _parsedLimitMinor : null;
     final categories = _expenseCategories;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        AppSpacing.xs,
-        AppSpacing.lg,
-        AppSpacing.lg + bottomInset,
-      ),
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.xs,
+          AppSpacing.lg,
+          AppSpacing.lg + bottomInset,
+        ),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -740,7 +808,9 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
                     style: theme.textTheme.titleLarge,
                   ),
                 ),
-                if (_isEditing && !widget.space.isLocked)
+                if (_isEditing &&
+                    !widget.space.isLocked &&
+                    !widget.space.isArchived)
                   IconButton(
                     tooltip: 'Delete budget',
                     onPressed: _saving ? null : _delete,
@@ -793,10 +863,7 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
             TextField(
               controller: _limitController,
               autofocus: !_isEditing,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-                signed: false,
-              ),
+              keyboardType: TextInputType.text,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) {
                 if (!_saving) _save();
@@ -814,7 +881,7 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
               const SizedBox(height: AppSpacing.xs),
               Text(
                 previewMinor != null && previewMinor > 0
-                    ? '= ${Money(previewMinor, widget.space.currencyCode).format()}'
+                    ? '= ${Money(previewMinor, widget.space.currencyCode).format(trimZeroDecimals: widget.trimZeroDecimals)}'
                     : 'Incomplete expression',
                 style: AppTypography.amountSmall(palette).copyWith(
                   color: previewMinor != null && previewMinor > 0
@@ -880,6 +947,7 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
           ],
         ),
       ),
+    ),
     );
   }
 }

@@ -213,15 +213,17 @@ class _SpaceSettleSheetState extends State<_SpaceSettleSheet> {
         : null;
     final upiId = widget.toPerson.upiId?.trim() ?? '';
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: viewInsets.bottom),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(
-          AppSpacing.xl,
-          AppSpacing.sm,
-          AppSpacing.xl,
-          AppSpacing.xxl,
-        ),
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: viewInsets.bottom),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.xl,
+            AppSpacing.sm,
+            AppSpacing.xl,
+            AppSpacing.xxl,
+          ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -275,51 +277,56 @@ class _SpaceSettleSheetState extends State<_SpaceSettleSheet> {
               const SizedBox(height: AppSpacing.md),
               Align(
                 alignment: Alignment.centerLeft,
-                child: TactilePressable(
-                  onTap: () => unawaited(_copyUpi(upiId)),
-                  borderRadius: AppRadii.pillBorder,
-                  child: AnimatedContainer(
-                    duration: AppMotion.effective(context, AppMotion.fast),
-                    curve: AppMotion.easeOut,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.md,
-                      vertical: AppSpacing.xs + 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _copiedUpi
-                          ? palette.inflowSubtle
-                          : palette.accentSubtle,
-                      borderRadius: AppRadii.pillBorder,
-                      border: Border.all(
-                        color: (_copiedUpi ? palette.inflow : palette.accent)
-                            .withValues(alpha: 0.35),
-                        width: 1,
+                child: Semantics(
+                  button: true,
+                  label: _copiedUpi ? 'Copied UPI ID' : 'Copy UPI ID',
+                  child: TactilePressable(
+                    onTap: () => unawaited(_copyUpi(upiId)),
+                    borderRadius: AppRadii.pillBorder,
+                    child: AnimatedContainer(
+                      duration: AppMotion.effective(context, AppMotion.fast),
+                      curve: AppMotion.easeOut,
+                      constraints: const BoxConstraints(minHeight: 36),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: AppSpacing.sm,
                       ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _copiedUpi
-                              ? Icons.check_rounded
-                              : Icons.copy_rounded,
-                          size: 14,
-                          color: _copiedUpi ? palette.inflow : palette.accent,
+                      decoration: BoxDecoration(
+                        color: _copiedUpi
+                            ? palette.inflowSubtle
+                            : palette.accentSubtle,
+                        borderRadius: AppRadii.pillBorder,
+                        border: Border.all(
+                          color: (_copiedUpi ? palette.inflow : palette.accent)
+                              .withValues(alpha: 0.35),
+                          width: 1,
                         ),
-                        const SizedBox(width: AppSpacing.xs + 2),
-                        Flexible(
-                          child: Text(
-                            _copiedUpi ? 'Copied UPI ID' : 'UPI: $upiId',
-                            style: textTheme.labelMedium?.copyWith(
-                              color:
-                                  _copiedUpi ? palette.inflow : palette.accent,
-                              fontWeight: FontWeight.w600,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _copiedUpi
+                                ? Icons.check_rounded
+                                : Icons.copy_rounded,
+                            size: 14,
+                            color: _copiedUpi ? palette.inflow : palette.accent,
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: AppSpacing.xs + 2),
+                          Flexible(
+                            child: Text(
+                              _copiedUpi ? 'Copied UPI ID' : 'UPI: $upiId',
+                              style: textTheme.labelMedium?.copyWith(
+                                color:
+                                    _copiedUpi ? palette.inflow : palette.accent,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -394,16 +401,20 @@ class _SpaceSettleSheetState extends State<_SpaceSettleSheet> {
             FilledButton(
               onPressed: (_isSaving || widget.space.isLocked) ? null : _submit,
               child: _isSaving
-                  ? const SizedBox(
+                  ? SizedBox(
                       width: 18,
                       height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: palette.inkMuted,
+                      ),
                     )
                   : const Text('Mark settled'),
             ),
           ],
         ),
       ),
+    ),
     );
   }
 }

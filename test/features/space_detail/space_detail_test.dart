@@ -190,8 +190,66 @@ void main() {
         await tester.tap(find.byTooltip('Unlock space'));
         await tester.pump(const Duration(milliseconds: 100));
         await tester.pumpAndSettle();
+        expect(find.text('Locked. Unlock to add or edit entries.'), findsNothing);
+        expect(find.byType(FloatingActionButton), findsOneWidget);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'renders archived banner with Unarchive button and disables creation FAB',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final archivedSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_archived_test',
+            title: 'Old Trip',
+            kind: SpaceKind.split,
+            currencyCode: 'INR',
+            dateMs: now,
+            enabledModules: {SpaceModule.activity, SpaceModule.balances},
+            isArchived: true,
+            sync: SyncMetadata.initial(nowMs: now),
+          ),
+          memberPersonIds: [selfPersonId],
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            SpaceDetailPage(
+              spaceId: archivedSpace.id,
+              spaceRepository: spaceRepo,
+              transactionRepository: txRepo,
+              settlementRepository: settlementRepo,
+              planRepository: planRepo,
+              budgetRepository: budgetRepo,
+              categoryRepository: categoryRepo,
+              personRepository: personRepo,
+              preferencesRepository: prefsRepo,
+              sheetRepository: sheetRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(
+          tester,
+          find.text('This space is archived (read-only)'),
+        );
+        await tester.pumpAndSettle();
+
         expect(
-          find.text('Locked. Unlock to add or edit entries.'),
+          find.text('This space is archived (read-only)'),
+          findsOneWidget,
+        );
+        expect(find.text('Unarchive'), findsOneWidget);
+        expect(find.byType(FloatingActionButton), findsNothing);
+
+        await tester.tap(find.text('Unarchive'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('This space is archived (read-only)'),
           findsNothing,
         );
         expect(find.byType(FloatingActionButton), findsOneWidget);
@@ -999,6 +1057,109 @@ void main() {
         );
 
         expect(tester.takeException(), isNull);
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'keeps 6-month trend card visible when current month has 0 expenses',
+      (tester) async {
+        final space = (await spaceRepo.getSpaceById(defaultPersonalSpaceId))!;
+        final categories =
+            await tester.runAsync(() => categoryRepo.watchCategories().first) ??
+            const <Category>[];
+        final categoriesById = {for (final c in categories) c.id: c};
+
+        final now = DateTime.now();
+        final lastMonth = DateTime(now.year, now.month - 1, 10, 12);
+
+        await addExpense(
+          id: 'tx_ins_only_prev',
+          spaceId: space.id,
+          title: 'Hotel',
+          amountMinor: 500000, // ₹5,000
+          categoryId: 'cat_travel',
+          occurredAtMs: lastMonth.millisecondsSinceEpoch,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: InsightsTab(
+                space: space,
+                categoriesById: categoriesById,
+                transactionRepo: txRepo,
+              ),
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Six-month trend'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('No expenses this month'), findsOneWidget);
+        expect(find.text('Six-month trend'), findsOneWidget);
+        expect(find.text('Category breakdown'), findsNothing);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+  });
+
+  group('ActivityTab pool consistency', () {
+    testWidgets(
+      'includes sheetCollectedMinor in pool remaining when space has sheet module',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final sheetSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_sheet_pool_check',
+            title: 'Hostel Fund',
+            kind: SpaceKind.collection,
+            currencyCode: 'INR',
+            dateMs: now,
+            enabledModules: {SpaceModule.sheet, SpaceModule.activity},
+            sync: SyncMetadata.initial(nowMs: now),
+          ),
+          memberPersonIds: [selfPersonId],
+        );
+
+        final sync = SyncMetadata.initial(nowMs: now);
+        await txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_pool_out_act',
+            spaceId: sheetSpace.id,
+            title: 'Water cans',
+            type: TransactionType.poolOut,
+            amountMinor: 75000, // ₹750
+            currencyCode: 'INR',
+            paymentMethod: PaymentMethod.upi,
+            splitMode: SplitMode.none,
+            occurredAtMs: now,
+            sync: sync,
+          ),
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: ActivityTab(
+                space: sheetSpace,
+                categoriesById: const {},
+                personNames: const {},
+                transactionRepo: txRepo,
+                sheetCollectedMinor: 200000, // ₹2,000
+              ),
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Pool remaining'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Pool remaining'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹1,250'), findsOneWidget);
+
         await disposeWidgetTree(tester);
       },
     );

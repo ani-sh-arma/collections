@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:collections/core/models/enums.dart';
 import 'package:collections/core/models/person.dart';
@@ -177,7 +178,10 @@ class _AddSheetRowSheetState extends State<_AddSheetRowSheet> {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final theme = Theme.of(context);
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final bottomInset = math.max(
+      MediaQuery.viewInsetsOf(context).bottom,
+      MediaQuery.paddingOf(context).bottom,
+    );
     final animDuration = AppMotion.effective(context, AppMotion.fast);
 
     return Padding(
@@ -412,7 +416,10 @@ class _EditSheetRowSheetState extends State<_EditSheetRowSheet> {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final theme = Theme.of(context);
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final bottomInset = math.max(
+      MediaQuery.viewInsetsOf(context).bottom,
+      MediaQuery.paddingOf(context).bottom,
+    );
 
     return Padding(
       padding: EdgeInsets.fromLTRB(

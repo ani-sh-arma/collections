@@ -19,11 +19,14 @@ Future<PlanItem?> showPlanItemSheet(
   BuildContext context, {
   required Space space,
   PlanItem? existing,
+  int actualMinor = 0,
   required List<Category> categories,
   required List<Person> members,
+  Map<String, Person> peopleById = const {},
   required PlanRepository planRepo,
   int nextPosition = 0,
   bool trimZeroDecimals = true,
+  ValueChanged<PlanItem>? onDeleted,
 }) {
   return showModalBottomSheet<PlanItem>(
     context: context,
@@ -32,11 +35,14 @@ Future<PlanItem?> showPlanItemSheet(
     builder: (sheetContext) => _PlanItemSheet(
       space: space,
       existing: existing,
+      actualMinor: actualMinor,
       categories: categories,
       members: members,
+      peopleById: peopleById,
       planRepo: planRepo,
       nextPosition: nextPosition,
       trimZeroDecimals: trimZeroDecimals,
+      onDeleted: onDeleted,
     ),
   );
 }
@@ -44,20 +50,26 @@ Future<PlanItem?> showPlanItemSheet(
 class _PlanItemSheet extends StatefulWidget {
   final Space space;
   final PlanItem? existing;
+  final int actualMinor;
   final List<Category> categories;
   final List<Person> members;
+  final Map<String, Person> peopleById;
   final PlanRepository planRepo;
   final int nextPosition;
   final bool trimZeroDecimals;
+  final ValueChanged<PlanItem>? onDeleted;
 
   const _PlanItemSheet({
     required this.space,
     this.existing,
+    this.actualMinor = 0,
     required this.categories,
     required this.members,
+    this.peopleById = const {},
     required this.planRepo,
     required this.nextPosition,
     required this.trimZeroDecimals,
+    this.onDeleted,
   });
 
   @override
@@ -248,6 +260,40 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
     final existing = widget.existing;
     if (existing == null) return;
 
+    final palette = context.palette;
+    final hasLinkedSpend = widget.actualMinor > 0;
+    final formattedSpend = Money(
+      widget.actualMinor,
+      widget.space.currencyCode,
+    ).format(trimZeroDecimals: widget.trimZeroDecimals);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete plan item?'),
+        content: Text(
+          hasLinkedSpend
+              ? '"${existing.title}" has $formattedSpend in linked spend. You can undo this right after deleting.'
+              : 'Remove "${existing.title}" from the plan? You can undo this right after deleting.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: palette.outflow,
+              foregroundColor: palette.onOutflow,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
     setState(() {
       _saving = true;
       _error = null;
@@ -258,6 +304,7 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
       unawaited(AppHaptics.light());
       if (!mounted) return;
       Navigator.of(context).pop(null);
+      widget.onDeleted?.call(existing);
     } on SpaceLockedException {
       if (!mounted) return;
       setState(() {
@@ -301,14 +348,23 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
     final categories = _selectableCategories;
     final isDecimal = _currency.decimalDigits > 0;
     final badgeDuration = AppMotion.effective(context, AppMotion.fast);
+    final ownerIdsInMembers = {for (final m in widget.members) m.id};
+    final orphanedOwnerId = (_selectedOwnerId != null &&
+            !ownerIdsInMembers.contains(_selectedOwnerId))
+        ? _selectedOwnerId
+        : null;
+    final orphanedOwner =
+        orphanedOwnerId == null ? null : widget.peopleById[orphanedOwnerId];
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        AppSpacing.xs,
-        AppSpacing.lg,
-        AppSpacing.lg + bottomInset,
-      ),
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.xs,
+          AppSpacing.lg,
+          AppSpacing.lg + bottomInset,
+        ),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -497,7 +553,7 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
                 ],
               ),
             ],
-            if (widget.members.isNotEmpty) ...[
+            if (widget.members.isNotEmpty || _selectedOwnerId != null) ...[
               const SizedBox(height: AppSpacing.lg),
               Text(
                 'Owner',
@@ -527,6 +583,19 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
                       selected: _selectedOwnerId == member.id,
                       onSelected: (_) =>
                           setState(() => _selectedOwnerId = member.id),
+                    ),
+                  if (orphanedOwnerId != null)
+                    ChoiceChip(
+                      label: Text(orphanedOwner?.name ?? 'Former member'),
+                      avatar: PersonAvatar(
+                        name: orphanedOwner?.name ?? 'Former member',
+                        colorKey: orphanedOwner?.avatarColorKey ?? 'slate',
+                        isSelf: orphanedOwner?.isSelf ?? false,
+                        size: 18,
+                      ),
+                      selected: true,
+                      onSelected: (_) =>
+                          setState(() => _selectedOwnerId = orphanedOwnerId),
                     ),
                 ],
               ),
@@ -631,6 +700,7 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
           ],
         ),
       ),
+    ),
     );
   }
 }

@@ -63,8 +63,10 @@ class _SheetTableState extends State<SheetTable> {
   final List<FocusNode> _deferredDisposeNodes = <FocusNode>[];
   bool _disposeCallbackScheduled = false;
 
+  bool get _isReadOnly => widget.space.isLocked || widget.space.isArchived;
+
   bool get _canReorder =>
-      !widget.space.isLocked &&
+      !_isReadOnly &&
       !widget.isFilteredOrSorted &&
       widget.rows.length > 1;
 
@@ -160,19 +162,22 @@ class _SheetTableState extends State<SheetTable> {
     required SheetColumn column,
     required List<SheetColumn> editableColumns,
   }) {
-    final cubit = context.read<SheetCubit>();
-    unawaited(cubit.flushCell(row.id, column.id));
-
     final colIndex = editableColumns.indexWhere((c) => c.id == column.id);
     if (colIndex != -1 && colIndex + 1 < editableColumns.length) {
       final nextCol = editableColumns[colIndex + 1];
-      _focusNodeFor(row.id, nextCol.id).requestFocus();
+      final nextNode = _focusNodeFor(row.id, nextCol.id);
+      if (nextNode.canRequestFocus) {
+        nextNode.requestFocus();
+      }
       return;
     }
 
     if (rowIndex + 1 < widget.rows.length && editableColumns.isNotEmpty) {
       final nextRow = widget.rows[rowIndex + 1];
-      _focusNodeFor(nextRow.id, editableColumns.first.id).requestFocus();
+      final nextNode = _focusNodeFor(nextRow.id, editableColumns.first.id);
+      if (nextNode.canRequestFocus) {
+        nextNode.requestFocus();
+      }
       return;
     }
 
@@ -241,7 +246,7 @@ class _SheetTableState extends State<SheetTable> {
           statusColumnWidth: _statusColumnWidth,
           sortColumnId: widget.sortColumnId,
           sortAscending: widget.sortAscending,
-          isLocked: widget.space.isLocked,
+          isLocked: _isReadOnly,
           onAddColumn: widget.onAddColumn,
           onEditColumn: widget.onEditColumn,
         );
@@ -385,7 +390,7 @@ class _SheetTableState extends State<SheetTable> {
       columns: widget.columns,
       columnWidths: columnWidths,
       currencyCode: widget.space.currencyCode,
-      isLocked: widget.space.isLocked,
+      isLocked: _isReadOnly,
       showDragHandle: showDragHandle,
       dragHandleWidth: _dragHandleWidth,
       statusColumnWidth: _statusColumnWidth,
@@ -706,7 +711,9 @@ class _SheetTableRow extends StatelessWidget {
       case SheetColumnType.currency:
         final isVeryLast = isLastRow && column.id == lastEditableColumnId;
         return _EditableTextCell(
-          key: ValueKey('sheet_cell_widget_${row.id}_${column.id}'),
+          key: ValueKey(
+            'sheet_cell_widget_${row.id}_${column.id}_${column.type.name}',
+          ),
           rowId: row.id,
           column: column,
           currencyCode: currencyCode,
@@ -808,6 +815,8 @@ class _EditableTextCell extends StatefulWidget {
 class _EditableTextCellState extends State<_EditableTextCell> {
   late final TextEditingController _controller;
   SheetCell? _lastSyncedCell;
+  bool _dirty = false;
+  bool _hasDeferredServerSync = false;
   bool _pendingSyncScheduled = false;
   String? _queuedSyncText;
 
@@ -830,13 +839,16 @@ class _EditableTextCellState extends State<_EditableTextCell> {
       oldWidget.focusNode.removeListener(_onFocusChanged);
       widget.focusNode.addListener(_onFocusChanged);
     }
-    if (oldWidget.currencyCode != widget.currencyCode &&
-        widget.column.type == SheetColumnType.currency &&
-        !widget.focusNode.hasFocus) {
+    final typeChanged = oldWidget.column.type != widget.column.type;
+    final currencyChanged = oldWidget.currencyCode != widget.currencyCode &&
+        widget.column.type == SheetColumnType.currency;
+    if ((typeChanged || currencyChanged) && !widget.focusNode.hasFocus) {
+      _dirty = false;
       final latest = context.read<SheetCubit>().state.cellFor(
             widget.rowId,
             widget.column.id,
           );
+      _lastSyncedCell = latest;
       _scheduleControllerSync(_formatCell(latest));
     }
   }
@@ -856,14 +868,20 @@ class _EditableTextCellState extends State<_EditableTextCell> {
   }
 
   Future<void> _flushAndSyncOnBlur() async {
+    final hadLocalEdit = _dirty;
+    _dirty = false;
     final cubit = context.read<SheetCubit>();
-    await cubit.flushCell(widget.rowId, widget.column.id);
+    final ok = await cubit.flushCell(widget.rowId, widget.column.id);
     if (!mounted || widget.focusNode.hasFocus) return;
-    final latest = cubit.state.cellFor(widget.rowId, widget.column.id);
-    _lastSyncedCell = latest;
-    final formatted = _formatCell(latest);
-    if (_controller.text != formatted) {
-      _scheduleControllerSync(formatted);
+    if (!ok || !hadLocalEdit || _hasDeferredServerSync) {
+      final latest = cubit.state.cellFor(widget.rowId, widget.column.id);
+      _lastSyncedCell = latest;
+      final formatted = _formatCell(latest);
+      if (_controller.text != formatted) {
+        _scheduleControllerSync(formatted);
+      } else {
+        _hasDeferredServerSync = false;
+      }
     }
   }
 
@@ -901,6 +919,7 @@ class _EditableTextCellState extends State<_EditableTextCell> {
   }
 
   void _scheduleControllerSync(String nextText) {
+    _hasDeferredServerSync = false;
     if (_controller.text == nextText) return;
     _queuedSyncText = nextText;
     if (_pendingSyncScheduled) return;
@@ -935,6 +954,8 @@ class _EditableTextCellState extends State<_EditableTextCell> {
           _lastSyncedCell = cell;
           if (!widget.focusNode.hasFocus) {
             _scheduleControllerSync(_formatCell(cell));
+          } else {
+            _hasDeferredServerSync = true;
           }
         }
 
@@ -959,14 +980,13 @@ class _EditableTextCellState extends State<_EditableTextCell> {
             enabled: !widget.isLocked,
             readOnly: widget.isLocked,
             textInputAction: widget.textInputAction,
-            keyboardType: isNumeric
-                ? const TextInputType.numberWithOptions(decimal: true)
-                : TextInputType.text,
+            keyboardType: TextInputType.text,
             textAlign: isNumeric ? TextAlign.end : TextAlign.start,
             style: textStyle,
             onChanged: widget.isLocked
                 ? null
                 : (value) {
+                    _dirty = true;
                     context.read<SheetCubit>().scheduleTextCellEdit(
                           rowId: widget.rowId,
                           columnId: widget.column.id,
@@ -974,6 +994,7 @@ class _EditableTextCellState extends State<_EditableTextCell> {
                           rawValue: value,
                         );
                   },
+            onEditingComplete: () {},
             onSubmitted: widget.isLocked ? null : (_) => widget.onSubmitted(),
             decoration: InputDecoration(
               isDense: true,
@@ -1132,12 +1153,19 @@ class _DateCell extends StatelessWidget {
   });
 
   Future<void> _pickDate(BuildContext context, DateTime? current) async {
-    final now = DateTime.now();
+    final firstDate = DateTime(2000);
+    final lastDate = DateTime(2100);
+    final rawInitial = current ?? DateTime.now();
+    final initialDate = rawInitial.isBefore(firstDate)
+        ? firstDate
+        : rawInitial.isAfter(lastDate)
+            ? lastDate
+            : rawInitial;
     final picked = await showDatePicker(
       context: context,
-      initialDate: current ?? now,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
+      initialDate: initialDate,
+      firstDate: firstDate,
+      lastDate: lastDate,
       helpText: column.label,
     );
     if (picked == null || !context.mounted) return;

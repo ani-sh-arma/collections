@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:collections/core/database/seed.dart' as seed show selfPersonId;
 import 'package:collections/core/di/service_locator.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
@@ -119,7 +120,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   }) _shareFile;
 
   final GlobalKey _menuButtonKey = GlobalKey();
-  final PageController _pageController = PageController();
+  late PageController _pageController;
   final SheetTabController _sheetTabController = SheetTabController();
   double _pageOffset = 0;
   int _activeIndex = 0;
@@ -131,6 +132,8 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   StreamSubscription<List<Person>>? _peopleSub;
   StreamSubscription<List<Person>>? _membersSub;
   StreamSubscription<List<PlanItemWithActual>>? _planSub;
+  StreamSubscription<SheetTotals>? _sheetTotalsSub;
+  String? _sheetTotalsSpaceId;
 
   Space? _space;
   bool _loadingSpace = true;
@@ -141,14 +144,35 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   Map<String, Person> _peopleById = const {};
   Map<String, String> _personNames = const {};
   List<Person> _members = const [];
+  Map<String, int> _planActualById = const {};
+  SheetTotals? _sheetTotals;
   int _nextPlanPosition = 0;
+
+  String get _selfPersonId {
+    for (final person in _peopleById.values) {
+      if (person.isSelf) return person.id;
+    }
+    return seed.selfPersonId;
+  }
 
   @override
   void initState() {
     super.initState();
     _resolveRepositories();
-    _pageController.addListener(_onPageScroll);
+    _pageController = _createPageController();
     _subscribe();
+  }
+
+  PageController _createPageController() {
+    final controller = PageController(keepPage: false);
+    controller.addListener(_onPageScroll);
+    return controller;
+  }
+
+  void _recreatePageController() {
+    _pageController.removeListener(_onPageScroll);
+    _pageController.dispose();
+    _pageController = _createPageController();
   }
 
   void _resolveRepositories() {
@@ -193,6 +217,9 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     }
     if (oldWidget.spaceId != widget.spaceId || reposChanged) {
       _resolveRepositories();
+      if (oldWidget.spaceId != widget.spaceId) {
+        _recreatePageController();
+      }
       _space = null;
       _loadingSpace = true;
       _spaceError = null;
@@ -200,6 +227,11 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
       _pageOffset = 0;
       _activeModule = null;
       _nextPlanPosition = 0;
+      _planActualById = const {};
+      _sheetTotals = null;
+      _sheetTotalsSpaceId = null;
+      _sheetTotalsSub?.cancel();
+      _sheetTotalsSub = null;
       _subscribe();
     }
   }
@@ -211,6 +243,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     _peopleSub?.cancel();
     _membersSub?.cancel();
     _planSub?.cancel();
+    _sheetTotalsSub?.cancel();
     _pageController.removeListener(_onPageScroll);
     _pageController.dispose();
     super.dispose();
@@ -245,6 +278,18 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
         final needsPageSync = nextIndex != _activeIndex ||
             (_pageController.hasClients &&
                 (_pageController.page?.round() ?? nextIndex) != nextIndex);
+
+        final hasSheet = modules.contains(SpaceModule.sheet);
+        if (hasSheet && space != null) {
+          if (_sheetTotalsSpaceId != space.id) {
+            _syncSheetTotalsSubscription(space.id);
+          }
+        } else if (_sheetTotalsSub != null || _sheetTotals != null) {
+          _sheetTotalsSub?.cancel();
+          _sheetTotalsSub = null;
+          _sheetTotalsSpaceId = null;
+          _sheetTotals = null;
+        }
 
         setState(() {
           _space = space;
@@ -314,15 +359,31 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
       (items) {
         if (!mounted) return;
         var nextPosition = 0;
+        final actualById = <String, int>{};
         for (final entry in items) {
+          actualById[entry.item.id] = entry.actualMinor;
           final candidate = entry.item.position + 1;
           if (candidate > nextPosition) {
             nextPosition = candidate;
           }
         }
-        if (nextPosition != _nextPlanPosition) {
-          setState(() => _nextPlanPosition = nextPosition);
-        }
+        setState(() {
+          _planActualById = actualById;
+          _nextPlanPosition = nextPosition;
+        });
+      },
+      onError: (_) {},
+    );
+  }
+
+  void _syncSheetTotalsSubscription(String spaceId) {
+    _sheetTotalsSub?.cancel();
+    _sheetTotalsSpaceId = spaceId;
+    _sheetTotals = null;
+    _sheetTotalsSub = _sheetRepo.watchSheetTotals(spaceId).listen(
+      (totals) {
+        if (!mounted) return;
+        setState(() => _sheetTotals = totals);
       },
       onError: (_) {},
     );
@@ -428,6 +489,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
         initialPlanItemTitle: initialPlanItemTitle,
         initialTitle: initialTitle,
         initialAmountMinor: initialAmountMinor,
+        initialCurrencyCode: space.currencyCode,
         initialCategoryId: initialCategoryId,
         initialNote: initialNote,
         spaceRepository: _spaceRepo,
@@ -551,11 +613,16 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   ) async {
     switch (action) {
       case _SpaceMenuAction.edit:
+        if (activeModule == SpaceModule.sheet) {
+          await _sheetTabController.flushPendingWrites();
+          if (!mounted) return;
+        }
         await showCreateSpaceSheet(
           context,
           existing: space,
           spaceRepository: _spaceRepo,
           personRepository: _personRepo,
+          sheetRepository: _sheetRepo,
           preferencesRepository: _prefsRepo,
         );
       case _SpaceMenuAction.addColumn:
@@ -584,6 +651,9 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
       case _SpaceMenuAction.archive:
         AppHaptics.selection();
         try {
+          if (activeModule == SpaceModule.sheet) {
+            await _sheetTabController.flushPendingWrites();
+          }
           await _spaceRepo.setArchived(space.id, !space.isArchived);
         } catch (_) {
           _showSnackBar('Could not update archive state.');
@@ -592,7 +662,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   }
 
   Widget? _buildFab(Space space, SpaceModule activeModule) {
-    if (space.isLocked) return null;
+    if (space.isLocked || space.isArchived) return null;
     final trimZeroDecimals = _prefsRepo.getTrimZeroDecimals();
 
     return switch (activeModule) {
@@ -608,6 +678,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
             categoriesById: _categoriesById,
             currentMonthKey: _budgetMonthKey,
             budgetRepo: _budgetRepo,
+            trimZeroDecimals: trimZeroDecimals,
           ),
           tooltip: 'Add budget',
           child: const Icon(Icons.add_rounded),
@@ -645,11 +716,15 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           categoriesById: _categoriesById,
           personNames: _personNames,
           transactionRepo: _transactionRepo,
+          selfPersonId: _selfPersonId,
+          sheetCollectedMinor: _sheetTotals?.grandTotalMinor ?? 0,
           trimZeroDecimals: trimZeroDecimals,
-          onOpenQuickAdd: (existing) => _openQuickAdd(
-            space: space,
-            existing: existing,
-          ),
+          onOpenQuickAdd: (space.isLocked || space.isArchived)
+              ? null
+              : (existing) => _openQuickAdd(
+                    space: space,
+                    existing: existing,
+                  ),
         ),
       SpaceModule.budgets => BudgetsTab(
           space: space,
@@ -672,10 +747,14 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           peopleById: _peopleById,
           settlementRepo: _settlementRepo,
           transactionRepo: _transactionRepo,
+          selfPersonId: _selfPersonId,
+          sheetCollectedMinor: _sheetTotals?.grandTotalMinor ?? 0,
           trimZeroDecimals: trimZeroDecimals,
-          onAddPoolTransaction: (type) async {
-            await _openQuickAdd(space: space, initialType: type);
-          },
+          onAddPoolTransaction: space.isArchived
+              ? null
+              : (type) async {
+                  await _openQuickAdd(space: space, initialType: type);
+                },
         ),
       SpaceModule.plan => PlanTab(
           space: space,
@@ -684,19 +763,28 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           members: _members,
           planRepo: _planRepo,
           trimZeroDecimals: trimZeroDecimals,
-          onRecordExpense: (item, {required fromPool}) => _openQuickAdd(
-            space: space,
-            initialType: fromPool
-                ? TransactionType.poolOut
-                : TransactionType.expense,
-            initialPlanItemId: item.id,
-            initialPlanItemTitle: item.title,
-            initialTitle: item.title,
-            initialAmountMinor:
-                item.estimatedMinor > 0 ? item.estimatedMinor : null,
-            initialCategoryId: item.categoryId,
-            initialNote: item.note,
-          ),
+          onRecordExpense: space.isArchived
+              ? null
+              : (item, {required fromPool}) {
+                  final actualMinor = _planActualById[item.id] ?? 0;
+                  final remainingMinor = item.estimatedMinor > 0
+                      ? (item.estimatedMinor - actualMinor)
+                          .clamp(0, item.estimatedMinor)
+                      : 0;
+                  return _openQuickAdd(
+                    space: space,
+                    initialType: fromPool
+                        ? TransactionType.poolOut
+                        : TransactionType.expense,
+                    initialPlanItemId: item.id,
+                    initialPlanItemTitle: item.title,
+                    initialTitle: item.title,
+                    initialAmountMinor:
+                        remainingMinor > 0 ? remainingMinor : null,
+                    initialCategoryId: item.categoryId,
+                    initialNote: item.note,
+                  );
+                },
         ),
       SpaceModule.sheet => SheetTab(
           space: space,
@@ -706,7 +794,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           transactionRepo: _transactionRepo,
           trimZeroDecimals: trimZeroDecimals,
           controller: _sheetTabController,
-          onAddPoolExpense: space.isLocked
+          onAddPoolExpense: (space.isLocked || space.isArchived)
               ? null
               : () {
                   unawaited(
@@ -812,12 +900,16 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                 value: _SpaceMenuAction.edit,
                 child: Text('Edit space'),
               ),
-              if (activeModule == SpaceModule.sheet && !space.isLocked)
+              if (activeModule == SpaceModule.sheet &&
+                  !space.isLocked &&
+                  !space.isArchived)
                 const PopupMenuItem(
                   value: _SpaceMenuAction.addColumn,
                   child: Text('Add column'),
                 ),
-              if (space.kind != SpaceKind.personal && !space.isLocked) ...[
+              if (space.kind != SpaceKind.personal &&
+                  !space.isLocked &&
+                  !space.isArchived) ...[
                 const PopupMenuItem(
                   value: _SpaceMenuAction.addToPool,
                   child: Text('Add to pool'),
@@ -841,16 +933,74 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                 value: _SpaceMenuAction.pin,
                 child: Text(space.isPinned ? 'Unpin' : 'Pin'),
               ),
-              PopupMenuItem(
-                value: _SpaceMenuAction.archive,
-                child: Text(space.isArchived ? 'Unarchive' : 'Archive'),
-              ),
+              if (!space.isDefaultPersonal)
+                PopupMenuItem(
+                  value: _SpaceMenuAction.archive,
+                  child: Text(space.isArchived ? 'Unarchive' : 'Archive'),
+                ),
             ],
           ),
         ],
       ),
       body: Column(
         children: [
+          if (space.isArchived)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.xs,
+                AppSpacing.lg,
+                AppSpacing.sm,
+              ),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: palette.surfaceRaised,
+                  borderRadius: AppRadii.mdBorder,
+                  border: Border.all(color: palette.hairline),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.xs + 2,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.archive_outlined,
+                        size: 16,
+                        color: palette.inkSecondary,
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                      Expanded(
+                        child: Text(
+                          'This space is archived (read-only)',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: palette.inkPrimary,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => unawaited(
+                          _handleMenuAction(
+                            space,
+                            activeModule,
+                            _SpaceMenuAction.archive,
+                          ),
+                        ),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.sm,
+                          ),
+                        ),
+                        child: const Text('Unarchive'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           if (space.isLocked)
             Padding(
               padding: const EdgeInsets.fromLTRB(
@@ -881,7 +1031,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                         child: Text(
                           'Locked. Unlock to add or edit entries.',
                           style: theme.textTheme.bodySmall?.copyWith(
-                            color: palette.planned,
+                            color: palette.inkPrimary,
                             fontWeight: FontWeight.w500,
                           ),
                         ),
@@ -891,7 +1041,13 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
                 ),
               ),
             ),
-          if (modules.length > 1)
+          if (modules.length > 4)
+            _ScrollableModuleStrip(
+              modules: modules,
+              activeModule: activeModule,
+              onSelect: (module) => unawaited(_selectModule(modules, module)),
+            )
+          else if (modules.length > 1)
             Padding(
               padding: const EdgeInsets.fromLTRB(
                 AppSpacing.lg,
@@ -913,6 +1069,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
             child: modules.length == 1
                 ? _buildModuleBody(space, modules.first, trimZeroDecimals)
                 : PageView.builder(
+                    key: ValueKey(widget.spaceId),
                     controller: _pageController,
                     itemCount: modules.length,
                     onPageChanged: (index) {
@@ -935,6 +1092,80 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
         ],
       ),
       floatingActionButton: _buildFab(space, activeModule),
+    );
+  }
+}
+
+class _ScrollableModuleStrip extends StatelessWidget {
+  final List<SpaceModule> modules;
+  final SpaceModule activeModule;
+  final ValueChanged<SpaceModule> onSelect;
+
+  const _ScrollableModuleStrip({
+    required this.modules,
+    required this.activeModule,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        AppSpacing.xs,
+        AppSpacing.lg,
+        AppSpacing.xs,
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < modules.length; i++) ...[
+            if (i > 0) const SizedBox(width: AppSpacing.xs + 2),
+            Semantics(
+              selected: modules[i] == activeModule,
+              button: true,
+              child: InkWell(
+                onTap: () => onSelect(modules[i]),
+                borderRadius: AppRadii.pillBorder,
+                child: AnimatedContainer(
+                  duration: AppMotion.effective(context, AppMotion.fast),
+                  curve: AppMotion.easeOut,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.sm,
+                  ),
+                  decoration: BoxDecoration(
+                    color: modules[i] == activeModule
+                        ? palette.surface
+                        : palette.surfaceRaised,
+                    borderRadius: AppRadii.pillBorder,
+                    border: Border.all(
+                      color: modules[i] == activeModule
+                          ? palette.accent.withValues(alpha: 0.45)
+                          : palette.hairline,
+                    ),
+                  ),
+                  child: Text(
+                    modules[i].label,
+                    maxLines: 1,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: modules[i] == activeModule
+                          ? palette.inkPrimary
+                          : palette.inkSecondary,
+                      fontWeight: modules[i] == activeModule
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

@@ -18,6 +18,7 @@ class ActivityTab extends StatefulWidget {
   final Map<String, String> personNames;
   final TransactionRepository transactionRepo;
   final String selfPersonId;
+  final int sheetCollectedMinor;
   final bool trimZeroDecimals;
   final Future<void> Function(TransactionWithDetails? existing)? onOpenQuickAdd;
 
@@ -28,6 +29,7 @@ class ActivityTab extends StatefulWidget {
     required this.personNames,
     required this.transactionRepo,
     this.selfPersonId = seed.selfPersonId,
+    this.sheetCollectedMinor = 0,
     this.trimZeroDecimals = true,
     this.onOpenQuickAdd,
   });
@@ -58,6 +60,10 @@ class _ActivityTabState extends State<ActivityTab> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.space.id != widget.space.id ||
         oldWidget.transactionRepo != widget.transactionRepo) {
+      if (oldWidget.space.id != widget.space.id) {
+        _searchController.clear();
+        _query = '';
+      }
       _dismissedIds.clear();
       _loading = true;
       _error = null;
@@ -164,9 +170,15 @@ class _ActivityTabState extends State<ActivityTab> {
     );
   }
 
+  bool get _isReadOnly => widget.space.isLocked || widget.space.isArchived;
+
+  String get _readOnlyMessage => widget.space.isArchived
+      ? 'This space is archived (read-only).'
+      : 'Unlock this space to edit entries.';
+
   Future<void> _handleTap(TransactionWithDetails details) async {
-    if (widget.space.isLocked) {
-      _showSnackBar('Unlock this space to edit entries.');
+    if (_isReadOnly) {
+      _showSnackBar(_readOnlyMessage);
       return;
     }
     if (widget.onOpenQuickAdd != null) {
@@ -217,8 +229,12 @@ class _ActivityTabState extends State<ActivityTab> {
   }
 
   Future<void> _openAddExpense() async {
-    if (widget.space.isLocked) {
-      _showSnackBar('Unlock this space to add entries.');
+    if (_isReadOnly) {
+      _showSnackBar(
+        widget.space.isArchived
+            ? 'This space is archived (read-only).'
+            : 'Unlock this space to add entries.',
+      );
       return;
     }
     if (widget.onOpenQuickAdd != null) {
@@ -256,15 +272,29 @@ class _ActivityTabState extends State<ActivityTab> {
       );
     }
 
+    final active = _transactions
+        .where((details) => !_dismissedIds.contains(details.transaction.id))
+        .toList(growable: false);
     final visible = _visibleTransactions();
-    final showSearch = _transactions.isNotEmpty || _query.isNotEmpty;
+    final showSearch = active.isNotEmpty || _query.isNotEmpty;
 
     var spentMinor = 0;
     var incomeMinor = 0;
-    var poolCollectedMinor = 0;
+    var poolCollectedMinor =
+        widget.space.enabledModules.contains(SpaceModule.sheet)
+            ? widget.sheetCollectedMinor
+            : 0;
     var poolSpentMinor = 0;
     var yourShareMinor = 0;
     var youPaidMinor = 0;
+    for (final details in active) {
+      final tx = details.transaction;
+      if (tx.type == TransactionType.poolIn) {
+        poolCollectedMinor += tx.amountMinor;
+      } else if (tx.type == TransactionType.poolOut) {
+        poolSpentMinor += tx.amountMinor;
+      }
+    }
     for (final details in visible) {
       final tx = details.transaction;
       if (tx.type == TransactionType.expense ||
@@ -272,11 +302,6 @@ class _ActivityTabState extends State<ActivityTab> {
         spentMinor += tx.amountMinor;
       } else if (tx.type == TransactionType.income) {
         incomeMinor += tx.amountMinor;
-      }
-      if (tx.type == TransactionType.poolIn) {
-        poolCollectedMinor += tx.amountMinor;
-      } else if (tx.type == TransactionType.poolOut) {
-        poolSpentMinor += tx.amountMinor;
       }
       if (tx.type == TransactionType.expense ||
           tx.type == TransactionType.iou) {
@@ -347,17 +372,17 @@ class _ActivityTabState extends State<ActivityTab> {
               ),
             ),
           ),
-        if (_transactions.isEmpty)
+        if (active.isEmpty)
           SliverFillRemaining(
             hasScrollBody: false,
             child: EmptyStateView(
               icon: Icons.receipt_long_rounded,
               title: 'No activity yet',
-              message: widget.space.isLocked
+              message: _isReadOnly
                   ? 'This space has no entries.'
                   : 'Add an entry to start tracking this space.',
-              actionLabel: widget.space.isLocked ? null : 'Add expense',
-              onAction: widget.space.isLocked ? null : _openAddExpense,
+              actionLabel: _isReadOnly ? null : 'Add expense',
+              onAction: _isReadOnly ? null : _openAddExpense,
             ),
           )
         else if (visible.isEmpty)
@@ -402,7 +427,7 @@ class _ActivityTabState extends State<ActivityTab> {
                     onTap: () => _handleTap(details),
                   );
 
-                  final row = widget.space.isLocked
+                  final row = _isReadOnly
                       ? tile
                       : Dismissible(
                           key: ValueKey('activity_tx_${tx.id}'),
@@ -627,13 +652,20 @@ class _ActivitySummaryCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  AnimatedAmount(
-                    money: Money(poolRemainingMinor, space.currencyCode),
-                    trimZeroDecimals: trimZeroDecimals,
-                    style: AppTypography.amountBody(palette),
-                    color: poolRemainingMinor >= 0
-                        ? palette.inflow
-                        : palette.outflow,
+                  const SizedBox(width: AppSpacing.sm),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: AnimatedAmount(
+                        money: Money(poolRemainingMinor, space.currencyCode),
+                        trimZeroDecimals: trimZeroDecimals,
+                        style: AppTypography.amountBody(palette),
+                        color: poolRemainingMinor >= 0
+                            ? palette.inflow
+                            : palette.outflow,
+                      ),
+                    ),
                   ),
                 ],
               ),

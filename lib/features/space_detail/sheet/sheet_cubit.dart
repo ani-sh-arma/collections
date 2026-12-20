@@ -408,6 +408,12 @@ class SheetCubit extends Cubit<SheetState> {
   final Map<String, Timer> _pulseTimers = {};
   Future<void>? _writeTail;
   final Map<String, int?> _recentMinorOverrides = {};
+  final Map<String, RowPaymentStatus> _recentStatusOverrides = {};
+  final Set<String> _failedCellKeys = <String>{};
+  bool _loadedSheet = false;
+  bool _loadedTotals = false;
+  bool _loadedTransactions = false;
+  bool _creatingDefaultSheet = false;
   bool _closing = false;
 
   SheetCubit({
@@ -435,14 +441,37 @@ class SheetCubit extends Cubit<SheetState> {
     required String currencyCode,
     int? perMemberTargetMinor,
   }) {
+    final targetChanged = _perMemberTargetMinor != perMemberTargetMinor;
     _currencyCode = currencyCode;
     _perMemberTargetMinor = perMemberTargetMinor;
+    if (targetChanged && !_closing && !isClosed) {
+      _enqueueRecalculatePaymentStatuses();
+    }
+  }
+
+  void _enqueueRecalculatePaymentStatuses() {
+    _recentStatusOverrides.clear();
+    unawaited(
+      _enqueueSerializedWrite(() async {
+        try {
+          await _sheetRepo.recalculatePaymentStatuses(
+            spaceId,
+            perMemberTargetMinor: _perMemberTargetMinor,
+          );
+        } on SpaceLockedException {
+          // Skip silent recalculation for locked spaces.
+        } catch (_) {
+          // Skip background recalculation errors.
+        }
+      }),
+    );
   }
 
   void _subscribe() {
     _sheetSub = _sheetRepo.watchSheet(spaceId).listen(
       (data) {
         if (_closing || isClosed) return;
+        _loadedSheet = true;
         _streamErrors.remove(_sheetStreamKey);
         final cellsByKey = Map<String, SheetCell>.unmodifiable({
           for (final cell in data.cells)
@@ -452,6 +481,11 @@ class SheetCubit extends Cubit<SheetState> {
           (key, expectedMinor) =>
               !_pendingEdits.containsKey(key) &&
               cellsByKey[key]?.valueMinor == expectedMinor,
+        );
+        final rowsById = {for (final row in data.rows) row.id: row};
+        _recentStatusOverrides.removeWhere(
+          (rowId, expectedStatus) =>
+              rowsById[rowId]?.paymentStatus == expectedStatus,
         );
         _emitStreamState(
           state.copyWith(data: data, cellsByKey: cellsByKey),
@@ -464,6 +498,7 @@ class SheetCubit extends Cubit<SheetState> {
     _totalsSub = _sheetRepo.watchSheetTotals(spaceId).listen(
       (totals) {
         if (_closing || isClosed) return;
+        _loadedTotals = true;
         _streamErrors.remove(_totalsStreamKey);
         _emitStreamState(state.copyWith(totals: totals));
       },
@@ -474,6 +509,7 @@ class SheetCubit extends Cubit<SheetState> {
     _txSub = _transactionRepo.watchSpaceTransactions(spaceId).listen(
       (transactions) {
         if (_closing || isClosed) return;
+        _loadedTransactions = true;
         _streamErrors.remove(_transactionsStreamKey);
         var poolSpent = 0;
         var poolAdded = 0;
@@ -500,8 +536,20 @@ class SheetCubit extends Cubit<SheetState> {
     );
   }
 
+  /// Whether the sheet, totals, and transactions streams have each emitted at
+  /// least once.
+  bool get allStreamsLoaded =>
+      _loadedSheet && _loadedTotals && _loadedTransactions;
+
   void _emitStreamState(SheetState next) {
-    if (_streamErrors.isEmpty) {
+    if (_streamErrors.isNotEmpty) {
+      emit(
+        next.copyWith(
+          status: SheetLoadStatus.failure,
+          errorMessage: _streamErrors.values.first,
+        ),
+      );
+    } else if (_loadedSheet) {
       emit(
         next.copyWith(
           status: SheetLoadStatus.ready,
@@ -511,8 +559,8 @@ class SheetCubit extends Cubit<SheetState> {
     } else {
       emit(
         next.copyWith(
-          status: SheetLoadStatus.failure,
-          errorMessage: _streamErrors.values.first,
+          status: SheetLoadStatus.loading,
+          errorMessage: null,
         ),
       );
     }
@@ -551,6 +599,7 @@ class SheetCubit extends Cubit<SheetState> {
     if (_closing || isClosed) return;
     final key = sheetCellKey(rowId, columnId);
     _debounceTimers.remove(key)?.cancel();
+    _failedCellKeys.remove(key);
     _pendingEdits[key] = _PendingCellEdit(
       rowId: rowId,
       columnId: columnId,
@@ -566,41 +615,49 @@ class SheetCubit extends Cubit<SheetState> {
 
   /// Immediately cancels all pending timers and awaits every queued write.
   Future<void> flushPendingWrites() async {
-    for (final timer in _debounceTimers.values) {
-      timer.cancel();
-    }
-    _debounceTimers.clear();
+    while (_pendingEdits.isNotEmpty ||
+        _debounceTimers.isNotEmpty ||
+        _writeTail != null) {
+      for (final timer in _debounceTimers.values) {
+        timer.cancel();
+      }
+      _debounceTimers.clear();
 
-    final snapshot = _pendingEdits.values.toList(growable: false);
-    _pendingEdits.clear();
-    if (snapshot.isNotEmpty) {
-      _emitPendingCount();
-    }
+      final snapshot = _pendingEdits.values.toList(growable: false);
+      _pendingEdits.clear();
+      if (snapshot.isNotEmpty) {
+        _emitPendingCount();
+      }
 
-    for (final edit in snapshot) {
-      _enqueueSerializedWrite(() => _runPersistTextEdit(edit));
-    }
+      for (final edit in snapshot) {
+        _enqueueSerializedWrite(() => _runPersistTextEdit(edit));
+      }
 
-    final tail = _writeTail;
-    if (tail != null) {
-      await tail;
+      final tail = _writeTail;
+      if (tail != null) {
+        await tail;
+      }
     }
   }
 
   /// Immediately flushes any queued edit for the cell at ([rowId], [columnId]).
-  Future<void> flushCell(String rowId, String columnId) async {
+  ///
+  /// Returns `true` when there was no pending edit or the edit persisted
+  /// cleanly, and `false` if validation or persistence failed.
+  Future<bool> flushCell(String rowId, String columnId) async {
     final key = sheetCellKey(rowId, columnId);
     _debounceTimers.remove(key)?.cancel();
+    _failedCellKeys.remove(key);
     final edit = _pendingEdits.remove(key);
     if (edit == null) {
       final tail = _writeTail;
       if (tail != null) {
         await tail;
       }
-      return;
+      return !_failedCellKeys.contains(key);
     }
     _emitPendingCount();
-    await _enqueueSerializedWrite(() => _runPersistTextEdit(edit));
+    return _enqueueSerializedWrite(() => _runPersistTextEdit(edit));
   }
 
   Future<void> _commitPendingKey(String key) async {
@@ -611,10 +668,13 @@ class SheetCubit extends Cubit<SheetState> {
     await _enqueueSerializedWrite(() => _runPersistTextEdit(edit));
   }
 
-  Future<void> _enqueueSerializedWrite(Future<void> Function() action) {
+  Future<T> _enqueueSerializedWrite<T>(Future<T> Function() action) {
     final prev = _writeTail;
     final next = prev == null ? action() : prev.then((_) => action());
-    final tracked = next.catchError((Object _, StackTrace __) {});
+    final tracked = next.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace __) {},
+    );
     _writeTail = tracked;
     tracked.whenComplete(() {
       if (identical(_writeTail, tracked)) {
@@ -624,7 +684,8 @@ class SheetCubit extends Cubit<SheetState> {
     return next;
   }
 
-  Future<void> _runPersistTextEdit(_PendingCellEdit edit) async {
+  Future<bool> _runPersistTextEdit(_PendingCellEdit edit) async {
+    final key = sheetCellKey(edit.rowId, edit.columnId);
     final trimmed = edit.rawValue.trim();
 
     try {
@@ -638,8 +699,14 @@ class SheetCubit extends Cubit<SheetState> {
               decimalDigits: digits,
             );
             if (valueMinor == null) {
+              _failedCellKeys.add(key);
               _emitEffect('Enter a valid amount.');
-              return;
+              return false;
+            }
+            if (valueMinor < 0) {
+              _failedCellKeys.add(key);
+              _emitEffect('Amount cannot be negative.');
+              return false;
             }
           }
           await _sheetRepo.upsertCell(
@@ -647,8 +714,7 @@ class SheetCubit extends Cubit<SheetState> {
             columnId: edit.columnId,
             valueMinor: valueMinor,
           );
-          _recentMinorOverrides[sheetCellKey(edit.rowId, edit.columnId)] =
-              valueMinor;
+          _recentMinorOverrides[key] = valueMinor;
           if (edit.column.isSummed) {
             await _autoUpdateRowPaymentStatus(
               rowId: edit.rowId,
@@ -656,13 +722,16 @@ class SheetCubit extends Cubit<SheetState> {
               newMinor: valueMinor,
             );
           }
+          _failedCellKeys.remove(key);
+          return true;
         case SheetColumnType.number:
           double? valueNumber;
           if (trimmed.isNotEmpty) {
             valueNumber = ExpressionParser.evaluate(trimmed);
             if (valueNumber == null) {
+              _failedCellKeys.add(key);
               _emitEffect('Enter a valid number.');
-              return;
+              return false;
             }
           }
           await _sheetRepo.upsertCell(
@@ -670,6 +739,8 @@ class SheetCubit extends Cubit<SheetState> {
             columnId: edit.columnId,
             valueNumber: valueNumber,
           );
+          _failedCellKeys.remove(key);
+          return true;
         case SheetColumnType.text:
         case SheetColumnType.select:
           await _sheetRepo.upsertCell(
@@ -677,26 +748,38 @@ class SheetCubit extends Cubit<SheetState> {
             columnId: edit.columnId,
             valueText: trimmed.isEmpty ? null : trimmed,
           );
+          _failedCellKeys.remove(key);
+          return true;
         case SheetColumnType.date:
           if (trimmed.isNotEmpty && parseSheetDateIso(trimmed) == null) {
+            _failedCellKeys.add(key);
             _emitEffect('Enter a valid date.');
-            return;
+            return false;
           }
           await _sheetRepo.upsertCell(
             rowId: edit.rowId,
             columnId: edit.columnId,
             valueText: trimmed.isEmpty ? null : trimmed,
           );
+          _failedCellKeys.remove(key);
+          return true;
         case SheetColumnType.boolean:
         case SheetColumnType.serial:
-          return;
+          _failedCellKeys.remove(key);
+          return true;
       }
     } on SpaceLockedException catch (error) {
+      _failedCellKeys.add(key);
       _emitEffect(error.message);
+      return false;
     } on DomainValidationException catch (error) {
+      _failedCellKeys.add(key);
       _emitEffect(error.message);
+      return false;
     } catch (_) {
+      _failedCellKeys.add(key);
       _emitEffect('Could not save cell.');
+      return false;
     }
   }
 
@@ -730,6 +813,7 @@ class SheetCubit extends Cubit<SheetState> {
       }
     }
 
+    final currentStatus = _recentStatusOverrides[rowId] ?? row.paymentStatus;
     final RowPaymentStatus nextStatus;
     final target = _perMemberTargetMinor;
     if (target != null && target > 0) {
@@ -741,18 +825,19 @@ class SheetCubit extends Cubit<SheetState> {
         nextStatus = RowPaymentStatus.partial;
       }
     } else {
-      if (summedMinor > 0 && row.paymentStatus == RowPaymentStatus.unpaid) {
+      if (summedMinor > 0 && currentStatus == RowPaymentStatus.unpaid) {
         nextStatus = RowPaymentStatus.paid;
       } else if (summedMinor <= 0 &&
-          row.paymentStatus != RowPaymentStatus.unpaid) {
+          currentStatus != RowPaymentStatus.unpaid) {
         nextStatus = RowPaymentStatus.unpaid;
       } else {
-        nextStatus = row.paymentStatus;
+        nextStatus = currentStatus;
       }
     }
 
-    if (nextStatus != row.paymentStatus) {
+    if (nextStatus != currentStatus) {
       await _sheetRepo.setRowPaymentStatus(rowId, nextStatus);
+      _recentStatusOverrides[rowId] = nextStatus;
     }
   }
 
@@ -763,20 +848,22 @@ class SheetCubit extends Cubit<SheetState> {
     required bool value,
   }) async {
     _cancelPendingForCell(rowId, columnId);
-    try {
-      await _sheetRepo.upsertCell(
-        rowId: rowId,
-        columnId: columnId,
-        valueBool: value,
-      );
-      _pulseRow(rowId);
-    } on SpaceLockedException catch (error) {
-      _emitEffect(error.message);
-    } on DomainValidationException catch (error) {
-      _emitEffect(error.message);
-    } catch (_) {
-      _emitEffect('Could not update cell.');
-    }
+    await _enqueueSerializedWrite(() async {
+      try {
+        await _sheetRepo.upsertCell(
+          rowId: rowId,
+          columnId: columnId,
+          valueBool: value,
+        );
+        _pulseRow(rowId);
+      } on SpaceLockedException catch (error) {
+        _emitEffect(error.message);
+      } on DomainValidationException catch (error) {
+        _emitEffect(error.message);
+      } catch (_) {
+        _emitEffect('Could not update cell.');
+      }
+    });
   }
 
   /// Immediately persists a date cell as `YYYY-MM-DD` in `valueText`
@@ -790,19 +877,21 @@ class SheetCubit extends Cubit<SheetState> {
     final valueText = epochMs == null
         ? null
         : formatSheetDateIso(DateTime.fromMillisecondsSinceEpoch(epochMs));
-    try {
-      await _sheetRepo.upsertCell(
-        rowId: rowId,
-        columnId: columnId,
-        valueText: valueText,
-      );
-    } on SpaceLockedException catch (error) {
-      _emitEffect(error.message);
-    } on DomainValidationException catch (error) {
-      _emitEffect(error.message);
-    } catch (_) {
-      _emitEffect('Could not update date.');
-    }
+    await _enqueueSerializedWrite(() async {
+      try {
+        await _sheetRepo.upsertCell(
+          rowId: rowId,
+          columnId: columnId,
+          valueText: valueText,
+        );
+      } on SpaceLockedException catch (error) {
+        _emitEffect(error.message);
+      } on DomainValidationException catch (error) {
+        _emitEffect(error.message);
+      } catch (_) {
+        _emitEffect('Could not update date.');
+      }
+    });
   }
 
   /// Immediately persists a select option in `valueText` (clearing on `null`
@@ -814,19 +903,21 @@ class SheetCubit extends Cubit<SheetState> {
   }) async {
     _cancelPendingForCell(rowId, columnId);
     final valueText = (option == null || option.isEmpty) ? null : option;
-    try {
-      await _sheetRepo.upsertCell(
-        rowId: rowId,
-        columnId: columnId,
-        valueText: valueText,
-      );
-    } on SpaceLockedException catch (error) {
-      _emitEffect(error.message);
-    } on DomainValidationException catch (error) {
-      _emitEffect(error.message);
-    } catch (_) {
-      _emitEffect('Could not update option.');
-    }
+    await _enqueueSerializedWrite(() async {
+      try {
+        await _sheetRepo.upsertCell(
+          rowId: rowId,
+          columnId: columnId,
+          valueText: valueText,
+        );
+      } on SpaceLockedException catch (error) {
+        _emitEffect(error.message);
+      } on DomainValidationException catch (error) {
+        _emitEffect(error.message);
+      } catch (_) {
+        _emitEffect('Could not update option.');
+      }
+    });
   }
 
   /// Adds a row after flushing pending edits.
@@ -847,6 +938,9 @@ class SheetCubit extends Cubit<SheetState> {
   Future<bool> deleteRow(String rowId) async {
     _cancelPendingMatching((edit) => edit.rowId == rowId);
     await flushPendingWrites();
+    _recentMinorOverrides.removeWhere((key, _) => key.startsWith('$rowId::'));
+    _failedCellKeys.removeWhere((key) => key.startsWith('$rowId::'));
+    _recentStatusOverrides.remove(rowId);
     return _runMutation(
       () => _sheetRepo.deleteRow(rowId),
       fallbackMessage: 'Could not delete row.',
@@ -881,6 +975,7 @@ class SheetCubit extends Cubit<SheetState> {
       fallbackMessage: 'Could not update payment status.',
     );
     if (succeeded) {
+      _recentStatusOverrides[rowId] = status;
       _pulseRow(rowId);
     }
     return succeeded;
@@ -906,10 +1001,29 @@ class SheetCubit extends Cubit<SheetState> {
   /// Updates an existing column after flushing pending edits.
   Future<bool> updateColumn(SheetColumn column) async {
     await flushPendingWrites();
-    return _runMutation(
+    SheetColumn? previous;
+    for (final candidate in state.data.columns) {
+      if (candidate.id == column.id) {
+        previous = candidate;
+        break;
+      }
+    }
+    final succeeded = await _runMutation(
       () => _sheetRepo.updateColumn(column),
       fallbackMessage: 'Could not update column.',
     );
+    if (succeeded && previous != null && previous.type != column.type) {
+      _recentMinorOverrides
+          .removeWhere((k, _) => k.endsWith('::${column.id}'));
+      _failedCellKeys.removeWhere((k) => k.endsWith('::${column.id}'));
+    }
+    if (succeeded &&
+        previous != null &&
+        (previous.isSummed != column.isSummed ||
+            previous.type != column.type)) {
+      _enqueueRecalculatePaymentStatuses();
+    }
+    return succeeded;
   }
 
   /// Deletes [columnId], discarding queued edits targeting that column and
@@ -917,10 +1031,26 @@ class SheetCubit extends Cubit<SheetState> {
   Future<bool> deleteColumn(String columnId) async {
     _cancelPendingMatching((edit) => edit.columnId == columnId);
     await flushPendingWrites();
-    return _runMutation(
+    SheetColumn? deletedColumn;
+    for (final candidate in state.data.columns) {
+      if (candidate.id == columnId) {
+        deletedColumn = candidate;
+        break;
+      }
+    }
+    _recentMinorOverrides.removeWhere((key, _) => key.endsWith('::$columnId'));
+    _failedCellKeys.removeWhere((key) => key.endsWith('::$columnId'));
+    final succeeded = await _runMutation(
       () => _sheetRepo.deleteColumn(columnId),
       fallbackMessage: 'Could not delete column.',
     );
+    if (succeeded &&
+        deletedColumn != null &&
+        deletedColumn.type == SheetColumnType.currency &&
+        deletedColumn.isSummed) {
+      _enqueueRecalculatePaymentStatuses();
+    }
+    return succeeded;
   }
 
   /// Reorders columns after flushing pending edits.
@@ -934,13 +1064,20 @@ class SheetCubit extends Cubit<SheetState> {
 
   /// Creates default columns and [rowCount] rows when the sheet is empty.
   Future<void> ensureDefaultSheet({int rowCount = 5}) async {
+    if (_creatingDefaultSheet) return;
     if (state.data.columns.isNotEmpty || state.data.rows.isNotEmpty) {
       return;
     }
-    await _runMutation(
-      () => _sheetRepo.createDefaultColumnsAndRows(spaceId, rowCount: rowCount),
-      fallbackMessage: 'Could not initialize sheet.',
-    );
+    _creatingDefaultSheet = true;
+    try {
+      await _runMutation(
+        () =>
+            _sheetRepo.createDefaultColumnsAndRows(spaceId, rowCount: rowCount),
+        fallbackMessage: 'Could not initialize sheet.',
+      );
+    } finally {
+      _creatingDefaultSheet = false;
+    }
   }
 
   void setSearchQuery(String query) {
@@ -1011,6 +1148,7 @@ class SheetCubit extends Cubit<SheetState> {
   void _cancelPendingForCell(String rowId, String columnId) {
     final key = sheetCellKey(rowId, columnId);
     _debounceTimers.remove(key)?.cancel();
+    _failedCellKeys.remove(key);
     if (_pendingEdits.remove(key) != null) {
       _emitPendingCount();
     }

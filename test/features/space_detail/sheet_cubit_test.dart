@@ -73,6 +73,15 @@ class _CountingSheetRepository implements SheetRepository {
       _inner.setRowPaymentStatus(rowId, status);
 
   @override
+  Future<void> recalculatePaymentStatuses(
+    String spaceId, {
+    int? perMemberTargetMinor,
+  }) => _inner.recalculatePaymentStatuses(
+    spaceId,
+    perMemberTargetMinor: perMemberTargetMinor,
+  );
+
+  @override
   Future<void> linkRowPerson(String rowId, String? personId) =>
       _inner.linkRowPerson(rowId, personId);
 
@@ -94,6 +103,27 @@ class _CountingSheetRepository implements SheetRepository {
       valueMinor: valueMinor,
       valueBool: valueBool,
     );
+  }
+}
+
+class _ControlledStreamSheetRepo extends _CountingSheetRepository {
+  final StreamController<SheetData> sheetController =
+      StreamController<SheetData>.broadcast();
+  final StreamController<SheetTotals> totalsController =
+      StreamController<SheetTotals>.broadcast();
+
+  _ControlledStreamSheetRepo(super.inner);
+
+  @override
+  Stream<SheetData> watchSheet(String spaceId) => sheetController.stream;
+
+  @override
+  Stream<SheetTotals> watchSheetTotals(String spaceId) =>
+      totalsController.stream;
+
+  Future<void> dispose() async {
+    await sheetController.close();
+    await totalsController.close();
   }
 }
 
@@ -663,7 +693,7 @@ void main() {
         type: TransactionType.poolIn,
         amountMinor: 100000,
         currencyCode: 'INR',
-        splitMode: SplitMode.equal,
+        splitMode: SplitMode.none,
         occurredAtMs: nowMs,
         sync: SyncMetadata.initial(nowMs: nowMs),
       ),
@@ -676,7 +706,7 @@ void main() {
         type: TransactionType.poolOut,
         amountMinor: 45000,
         currencyCode: 'INR',
-        splitMode: SplitMode.equal,
+        splitMode: SplitMode.none,
         occurredAtMs: nowMs,
         sync: SyncMetadata.initial(nowMs: nowMs),
       ),
@@ -810,5 +840,108 @@ void main() {
     expect(summary, contains('Room 102'));
     expect(summary, isNot(contains('·')));
     expect(summary, isNot(contains('→')));
+  });
+
+  test('stays loading until watchSheet emits even if totals emit first', () async {
+    final controlledRepo = _ControlledStreamSheetRepo(rawSheetRepo);
+    addTearDown(controlledRepo.dispose);
+
+    final cubit = SheetCubit(
+      spaceId: collectionSpace.id,
+      currencyCode: 'INR',
+      perMemberTargetMinor: 50000,
+      sheetRepo: controlledRepo,
+      transactionRepo: txRepo,
+    );
+    addTearDown(cubit.close);
+
+    expect(cubit.state.status, SheetLoadStatus.loading);
+
+    controlledRepo.totalsController.add(SheetTotals.empty);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(cubit.state.status, SheetLoadStatus.loading);
+
+    controlledRepo.sheetController.add(const SheetData());
+    await _waitFor(() => cubit.state.status == SheetLoadStatus.ready);
+  });
+
+  test('negative currency input is rejected with effect message and returns false', () async {
+    final cubit = await createReadyCubit();
+    addTearDown(cubit.close);
+
+    final row = cubit.state.data.rows.first;
+    final amountCol = colByKey(cubit.state, 'amount');
+
+    cubit.scheduleTextCellEdit(
+      rowId: row.id,
+      columnId: amountCol.id,
+      column: amountCol,
+      rawValue: '-50',
+    );
+    final ok = await cubit.flushCell(row.id, amountCol.id);
+    expect(ok, isFalse);
+    expect(cubit.state.effectMessage, 'Amount cannot be negative.');
+    expect(cubit.state.cellFor(row.id, amountCol.id)?.valueMinor, isNull);
+    expect(sheetRepo.upsertCellCalls, 0);
+  });
+
+  test('rapid back-to-back writes update paymentStatus and updateSpaceConfig recalculates', () async {
+    final cubit = await createReadyCubit(perMemberTargetMinor: 50000);
+    addTearDown(cubit.close);
+
+    final row = cubit.state.data.rows.first;
+    final amountCol = colByKey(cubit.state, 'amount');
+
+    // Fire two writes rapidly before Drift stream catches up.
+    cubit.scheduleTextCellEdit(
+      rowId: row.id,
+      columnId: amountCol.id,
+      column: amountCol,
+      rawValue: '200',
+    );
+    await cubit.flushCell(row.id, amountCol.id);
+    cubit.scheduleTextCellEdit(
+      rowId: row.id,
+      columnId: amountCol.id,
+      column: amountCol,
+      rawValue: '500',
+    );
+    await cubit.flushCell(row.id, amountCol.id);
+
+    await _waitFor(
+      () =>
+          cubit.state.data.rows
+              .firstWhere((r) => r.id == row.id)
+              .paymentStatus ==
+          RowPaymentStatus.paid,
+    );
+
+    // Raise per-member target above 500 -> should recalculate to partial.
+    cubit.updateSpaceConfig(
+      currencyCode: 'INR',
+      perMemberTargetMinor: 100000,
+    );
+    await cubit.flushPendingWrites();
+    await _waitFor(
+      () =>
+          cubit.state.data.rows
+              .firstWhere((r) => r.id == row.id)
+              .paymentStatus ==
+          RowPaymentStatus.partial,
+    );
+
+    // Lower per-member target to 400 -> should recalculate back to paid.
+    cubit.updateSpaceConfig(
+      currencyCode: 'INR',
+      perMemberTargetMinor: 40000,
+    );
+    await cubit.flushPendingWrites();
+    await _waitFor(
+      () =>
+          cubit.state.data.rows
+              .firstWhere((r) => r.id == row.id)
+              .paymentStatus ==
+          RowPaymentStatus.paid,
+    );
   });
 }

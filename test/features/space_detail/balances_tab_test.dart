@@ -6,6 +6,7 @@ import 'package:collections/core/domain/domain.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/drift/drift_person_repository.dart';
 import 'package:collections/core/repositories/drift/drift_settlement_repository.dart';
+import 'package:collections/core/repositories/settlement_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
 import 'package:collections/core/sync/sync_types.dart';
@@ -512,5 +513,129 @@ void main() {
 
       await disposeWidgetTree(tester);
     });
+
+    testWidgets(
+      'isolates simplified stream error and falls back cleanly to Direct transfers',
+      (tester) async {
+        await addSplitExpense(
+          id: 'tx_unbal',
+          title: 'Dinner',
+          amountMinor: 50000,
+          payerId: bob.id,
+          debtorId: alice.id,
+        );
+
+        final errorRepo = _SimplifiedErrorSettlementRepo(settlementRepo);
+        await tester.pumpWidget(
+          wrap(
+            BalancesTab(
+              space: tripSpace,
+              peopleById: peopleById,
+              settlementRepo: errorRepo,
+              transactionRepo: txRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(
+          tester,
+          find.text('Could not simplify transfers'),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Could not simplify transfers'), findsOneWidget);
+        expect(find.text('Switch to Direct'), findsOneWidget);
+        expect(find.text('Member balances'), findsOneWidget);
+        expect(find.text('Could not load balances'), findsNothing);
+
+        await tester.tap(find.text('Switch to Direct'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Could not simplify transfers'), findsNothing);
+        expect(find.text('Alice pays Bob'), findsOneWidget);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'includes sheetCollectedMinor in pool collected when space has sheet module',
+      (tester) async {
+        final sheetSpace = tripSpace.copyWith(
+          enabledModules: {
+            SpaceModule.sheet,
+            SpaceModule.activity,
+            SpaceModule.balances,
+          },
+        );
+        await addPoolTx(
+          id: 'tx_sheet_pool_out',
+          title: 'Bus deposit',
+          type: TransactionType.poolOut,
+          amountMinor: 75000, // ₹750
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            BalancesTab(
+              space: sheetSpace,
+              peopleById: peopleById,
+              settlementRepo: settlementRepo,
+              transactionRepo: txRepo,
+              sheetCollectedMinor: 200000, // ₹2,000
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Pool fund'));
+        await tester.pumpAndSettle();
+
+        expect(find.bySemanticsLabel('₹2,000'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹750'), findsOneWidget);
+        expect(find.bySemanticsLabel('₹1,250'), findsOneWidget);
+
+        await disposeWidgetTree(tester);
+      },
+    );
   });
+}
+
+class _SimplifiedErrorSettlementRepo implements SettlementRepository {
+  final SettlementRepository _delegate;
+
+  _SimplifiedErrorSettlementRepo(this._delegate);
+
+  @override
+  Stream<List<DebtTransfer>> watchSimplifiedTransfers(String spaceId) =>
+      Stream.error(StateError('Unbalanced ledger'));
+
+  @override
+  Stream<List<DebtTransfer>> watchDirectTransfers(String spaceId) =>
+      _delegate.watchDirectTransfers(spaceId);
+
+  @override
+  Stream<List<PersonBalance>> watchSpaceBalances(String spaceId) =>
+      _delegate.watchSpaceBalances(spaceId);
+
+  @override
+  Stream<List<Settlement>> watchSpaceSettlements(String spaceId) =>
+      _delegate.watchSpaceSettlements(spaceId);
+
+  @override
+  Stream<List<PersonCrossSpaceBalance>> watchCrossSpaceBalances({
+    required String selfPersonId,
+  }) =>
+      _delegate.watchCrossSpaceBalances(selfPersonId: selfPersonId);
+
+  @override
+  Future<Settlement> recordSettlement(Settlement settlement) =>
+      _delegate.recordSettlement(settlement);
+
+  @override
+  Future<void> softDeleteSettlement(String settlementId) =>
+      _delegate.softDeleteSettlement(settlementId);
+
+  @override
+  Future<void> restoreSettlement(String settlementId) =>
+      _delegate.restoreSettlement(settlementId);
 }

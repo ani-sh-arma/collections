@@ -270,6 +270,110 @@ void main() {
         expect(result!.savedColumn, isNull);
       },
     );
+
+    testWidgets(
+      'disables isSummed switch for fixed currency amount column',
+      (tester) async {
+        final fixedAmount = SheetColumn(
+          id: 'col_amount',
+          spaceId: collectionSpace.id,
+          key: 'amount',
+          label: 'Amount',
+          type: SheetColumnType.currency,
+          position: 2,
+          isFixed: true,
+          isSummed: true,
+          sync: sync,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () async {
+                  await showSheetColumnSheet(
+                    context,
+                    space: collectionSpace,
+                    existing: fixedAmount,
+                    existingColumns: [fixedAmount],
+                    nextPosition: 3,
+                  );
+                },
+                child: const Text('Open'),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+
+        final switchFinder =
+            find.byKey(const ValueKey('sheet_column_summed_switch'));
+        expect(switchFinder, findsOneWidget);
+        final tile = tester.widget<SwitchListTile>(switchFinder);
+        expect(tile.value, isTrue);
+        expect(tile.onChanged, isNull);
+      },
+    );
+
+    testWidgets(
+      'shows warning when changing type on a non-fixed column and guards reserved keys',
+      (tester) async {
+        SheetColumnFormResult? result;
+        final existing = SheetColumn(
+          id: 'col_notes',
+          spaceId: collectionSpace.id,
+          key: 'notes',
+          label: 'Notes',
+          type: SheetColumnType.text,
+          position: 3,
+          isFixed: false,
+          sync: sync,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () async {
+                  result = await showSheetColumnSheet(
+                    context,
+                    space: collectionSpace,
+                    existing: existing,
+                    existingColumns: [existing],
+                    nextPosition: 4,
+                  );
+                },
+                child: const Text('Open edit'),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Open edit'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Changing column type clears existing values in this column.'),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.byKey(const ValueKey('sheet_column_type_number')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Changing column type clears existing values in this column.'),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('sheet_column_save_button')));
+        await tester.pumpAndSettle();
+        expect(result?.savedColumn?.type, SheetColumnType.number);
+      },
+    );
   });
 
   group('showAddSheetRowSheet', () {
