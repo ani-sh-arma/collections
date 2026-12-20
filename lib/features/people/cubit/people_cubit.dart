@@ -25,11 +25,18 @@ class PeopleCubit extends Cubit<PeopleState> {
     required PersonRepository personRepo,
     required SettlementRepository settlementRepo,
     String currencyCode = 'INR',
+    bool trimZeroDecimals = true,
     String selfId = selfPersonId,
   })  : _personRepo = personRepo,
         _settlementRepo = settlementRepo,
         _selfId = selfId,
-        super(PeopleState(currencyCode: currencyCode, isLoading: true)) {
+        super(
+          PeopleState(
+            currencyCode: currencyCode,
+            trimZeroDecimals: trimZeroDecimals,
+            isLoading: true,
+          ),
+        ) {
     _subscribe();
   }
 
@@ -101,7 +108,18 @@ class PeopleCubit extends Cubit<PeopleState> {
     }
 
     merged.sort((a, b) {
-      final absCmp = b.totalNetMinor.abs().compareTo(a.totalNetMinor.abs());
+      if (a.isSettled != b.isSettled) {
+        return a.isSettled ? 1 : -1;
+      }
+      final aPrimary = a.totalsByCurrencyMinor.values.fold<int>(
+        0,
+        (sum, v) => sum + v.abs(),
+      );
+      final bPrimary = b.totalsByCurrencyMinor.values.fold<int>(
+        0,
+        (sum, v) => sum + v.abs(),
+      );
+      final absCmp = bPrimary.compareTo(aPrimary);
       if (absCmp != 0) return absCmp;
       final nameCmp = a.person.name.compareTo(b.person.name);
       if (nameCmp != 0) return nameCmp;
@@ -127,6 +145,11 @@ class PeopleCubit extends Cubit<PeopleState> {
   /// Soft-deletes a non-self person by [personId].
   Future<void> softDeletePerson(String personId) {
     return _personRepo.softDeletePerson(personId);
+  }
+
+  /// Restores a soft-deleted person by [personId].
+  Future<void> restorePerson(String personId) {
+    return _personRepo.restorePerson(personId);
   }
 
   @override

@@ -1,10 +1,12 @@
 import 'package:collections/core/database/database.dart';
 import 'package:collections/core/database/drift_device_identity_provider.dart';
 import 'package:collections/core/database/drift_sync_outbox_writer.dart';
+import 'package:collections/core/database/seed.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/drift/drift_person_repository.dart';
 import 'package:collections/core/repositories/drift/drift_sheet_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
+import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
 import 'package:collections/core/repositories/preferences_repository.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
@@ -326,6 +328,36 @@ void main() {
 
       await disposeWidgetTree(tester);
     });
+
+    testWidgets('shows Clear filters CTA on 0-result search and clears filters',
+        (tester) async {
+      await seedSpace(
+        id: 'sp-alpha',
+        title: 'Alpha trip',
+        kind: SpaceKind.split,
+      );
+
+      await tester.pumpWidget(
+        wrap(SpacesTab(spaceRepository: spaceRepo)),
+      );
+      await pumpUntilFound(tester, find.text('Alpha trip'));
+
+      await tester.tap(find.widgetWithText(FilterChip, 'Collections'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'no-match-xyz');
+      await tester.pumpAndSettle();
+
+      expect(find.text('No matching spaces'), findsOneWidget);
+      expect(find.text('Clear filters'), findsOneWidget);
+      expect(find.text('Create space'), findsNothing);
+
+      await tester.tap(find.text('Clear filters'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Alpha trip'), findsOneWidget);
+
+      await disposeWidgetTree(tester);
+    });
   });
 
   group('CreateSpaceSheet', () {
@@ -453,6 +485,59 @@ void main() {
         find.text('This space is locked. Unlock it to save changes.'),
         findsOneWidget,
       );
+
+      await disposeWidgetTree(tester);
+    });
+
+    testWidgets('locks currency on populated space and kind on default Personal space',
+        (tester) async {
+      final outbox = DriftSyncOutboxWriter(db);
+      final deviceId = DriftDeviceIdentityProvider(db);
+      final txRepo = DriftTransactionRepository(db, outbox, deviceId);
+
+      final personal = (await spaceRepo.getSpaceById(defaultPersonalSpaceId))!;
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx-pop',
+          spaceId: personal.id,
+          title: 'Lunch',
+          type: TransactionType.expense,
+          amountMinor: 25000,
+          splitMode: SplitMode.none,
+          occurredAtMs: 1700000000000,
+          sync: baseSync,
+        ),
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          CreateSpaceSheet(
+            existing: personal,
+            spaceRepository: spaceRepo,
+            personRepository: personRepo,
+            sheetRepository: sheetRepo,
+            preferencesRepository: prefsRepo,
+          ),
+        ),
+      );
+      await pumpUntilFound(
+        tester,
+        find.text('Currency locked after amounts are recorded'),
+      );
+
+      expect(
+        find.text('Default Personal space cannot change type'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Currency locked after amounts are recorded'),
+        findsOneWidget,
+      );
+
+      final usdChip = tester.widget<ChoiceChip>(
+        find.widgetWithText(ChoiceChip, 'USD'),
+      );
+      expect(usdChip.onSelected, isNull);
 
       await disposeWidgetTree(tester);
     });

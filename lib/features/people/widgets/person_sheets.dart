@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:collections/core/database/seed.dart'
     show defaultPersonalSpaceId, selfPersonId;
@@ -20,32 +21,44 @@ const Uuid _uuid = Uuid();
 /// positive means the person owes you; negative means you owe them.
 String formatPersonBalanceSummary(
   PersonCrossSpaceBalance entry,
-  String currencyCode,
-) {
+  String currencyCode, {
+  bool trimZeroDecimals = true,
+}) {
   final name = entry.person.name;
-  final net = entry.totalNetMinor;
-  if (net == 0 && entry.breakdown.every((b) => b.netMinor == 0)) {
+  final hasNonZeroBreakdown = entry.breakdown.any((b) => b.netMinor != 0);
+  if (entry.isSettled && !hasNonZeroBreakdown) {
     return 'All settled with $name';
   }
 
+  final totals = entry.totalsByCurrencyMinor;
   final lines = <String>[];
-  if (net > 0) {
-    lines.add('$name owes you ${Money(net, currencyCode).format()}');
-  } else if (net < 0) {
-    lines.add('You owe $name ${Money(-net, currencyCode).format()}');
-  } else {
+  if (totals.isEmpty && hasNonZeroBreakdown) {
     lines.add('Net settled with $name');
+  } else {
+    for (final totalEntry in totals.entries) {
+      final code = totalEntry.key;
+      final net = totalEntry.value;
+      if (net > 0) {
+        lines.add(
+          '$name owes you ${Money(net, code).format(trimZeroDecimals: trimZeroDecimals)}',
+        );
+      } else if (net < 0) {
+        lines.add(
+          'You owe $name ${Money(-net, code).format(trimZeroDecimals: trimZeroDecimals)}',
+        );
+      }
+    }
   }
 
   for (final item in entry.breakdown) {
     if (item.netMinor == 0) continue;
     if (item.netMinor > 0) {
       lines.add(
-        '- ${item.spaceTitle}: owes you ${Money(item.netMinor, currencyCode).format()}',
+        '- ${item.spaceTitle}: owes you ${Money(item.netMinor, item.currencyCode).format(trimZeroDecimals: trimZeroDecimals)}',
       );
     } else {
       lines.add(
-        '- ${item.spaceTitle}: you owe ${Money(-item.netMinor, currencyCode).format()}',
+        '- ${item.spaceTitle}: you owe ${Money(-item.netMinor, item.currencyCode).format(trimZeroDecimals: trimZeroDecimals)}',
       );
     }
   }
@@ -82,6 +95,14 @@ String _resolveCurrencyCode(PreferencesRepository? prefs) {
   return 'INR';
 }
 
+bool _resolveTrimZeroDecimals(PreferencesRepository? prefs) {
+  if (prefs != null) return prefs.getTrimZeroDecimals();
+  if (sl.isRegistered<PreferencesRepository>()) {
+    return sl<PreferencesRepository>().getTrimZeroDecimals();
+  }
+  return true;
+}
+
 /// Opens a bottom sheet to add or edit a [Person].
 Future<Person?> showPersonFormSheet(
   BuildContext context, {
@@ -113,6 +134,7 @@ Future<bool?> showSettleUpSheet(
   final resolvedSettlementRepo = settlementRepo ?? sl<SettlementRepository>();
   final resolvedSpaceRepo = spaceRepo ?? sl<SpaceRepository>();
   final currencyCode = _resolveCurrencyCode(prefs);
+  final trimZeroDecimals = _resolveTrimZeroDecimals(prefs);
 
   return showModalBottomSheet<bool>(
     context: context,
@@ -125,6 +147,7 @@ Future<bool?> showSettleUpSheet(
       settlementRepo: resolvedSettlementRepo,
       spaceRepo: resolvedSpaceRepo,
       defaultCurrencyCode: currencyCode,
+      trimZeroDecimals: trimZeroDecimals,
     ),
   );
 }
@@ -141,6 +164,7 @@ Future<bool?> showQuickIouSheet(
   final resolvedTxRepo = transactionRepo ?? sl<TransactionRepository>();
   final resolvedSpaceRepo = spaceRepo ?? sl<SpaceRepository>();
   final currencyCode = _resolveCurrencyCode(prefs);
+  final trimZeroDecimals = _resolveTrimZeroDecimals(prefs);
 
   return showModalBottomSheet<bool>(
     context: context,
@@ -152,6 +176,7 @@ Future<bool?> showQuickIouSheet(
       transactionRepo: resolvedTxRepo,
       spaceRepo: resolvedSpaceRepo,
       defaultCurrencyCode: currencyCode,
+      trimZeroDecimals: trimZeroDecimals,
     ),
   );
 }
@@ -401,33 +426,39 @@ class _TintSwatch extends StatelessWidget {
       child: TactilePressable(
         onTap: onTap,
         pressedScale: 0.92,
-        child: AnimatedContainer(
-          duration: AppMotion.effective(context, AppMotion.fast),
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: tint.subtleFill,
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: selected ? tint.foreground : Colors.transparent,
-              width: 2,
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: AnimatedContainer(
+              duration: AppMotion.effective(context, AppMotion.fast),
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: tint.subtleFill,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selected ? tint.foreground : Colors.transparent,
+                  width: 2,
+                ),
+              ),
+              alignment: Alignment.center,
+              child: selected
+                  ? Icon(
+                      Icons.check_rounded,
+                      size: 18,
+                      color: tint.foreground,
+                    )
+                  : Container(
+                      width: 12,
+                      height: 12,
+                      decoration: BoxDecoration(
+                        color: tint.foreground,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
             ),
           ),
-          alignment: Alignment.center,
-          child: selected
-              ? Icon(
-                  Icons.check_rounded,
-                  size: 18,
-                  color: tint.foreground,
-                )
-              : Container(
-                  width: 12,
-                  height: 12,
-                  decoration: BoxDecoration(
-                    color: tint.foreground,
-                    shape: BoxShape.circle,
-                  ),
-                ),
         ),
       ),
     );
@@ -445,6 +476,7 @@ class _SettleUpSheet extends StatefulWidget {
   final SettlementRepository settlementRepo;
   final SpaceRepository spaceRepo;
   final String defaultCurrencyCode;
+  final bool trimZeroDecimals;
 
   const _SettleUpSheet({
     required this.person,
@@ -453,6 +485,7 @@ class _SettleUpSheet extends StatefulWidget {
     required this.settlementRepo,
     required this.spaceRepo,
     required this.defaultCurrencyCode,
+    required this.trimZeroDecimals,
   });
 
   @override
@@ -464,7 +497,9 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
   late final TextEditingController _noteController;
 
   StreamSubscription<List<Space>>? _spacesSub;
-  List<Space> _spaces = const [];
+  List<Space> _allSpaces = const [];
+  List<Space> _pickerSpaces = const [];
+  bool _spacesLoaded = false;
   String? _selectedSpaceId;
   late bool _personPaidYou;
   PaymentMethod _method = PaymentMethod.upi;
@@ -479,12 +514,13 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
     final initialSpaceId = _pickInitialSpaceId();
     _selectedSpaceId = initialSpaceId;
 
-    final referenceNet = _netForSpace(initialSpaceId) ?? _totalBreakdownNet();
+    final referenceNet = _netForSpace(initialSpaceId) ?? 0;
     // Positive netMinor means person owes self -> settling means person paid you.
     _personPaidYou = referenceNet >= 0;
 
+    final initialCurrency = _currencyForSpace(initialSpaceId);
     _amountController = TextEditingController(
-      text: _formatMajorInput(referenceNet, _activeCurrencyCode),
+      text: _formatMajorInput(referenceNet, initialCurrency),
     );
     _noteController = TextEditingController();
 
@@ -495,23 +531,36 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
         if (!mounted) return;
         setState(() {
           final prevCurrency = _activeCurrencyCode;
-          _spaces = spaces;
+          _allSpaces = spaces;
+          _pickerSpaces = [
+            for (final space in spaces)
+              if (!space.isLocked &&
+                  (!space.isArchived || _hasOpenBalance(space.id)))
+                space,
+          ];
+          _spacesLoaded = true;
           var changedSpace = false;
-          if (_spaces.isNotEmpty &&
-              !_spaces.any((s) => s.id == _selectedSpaceId)) {
-            _selectedSpaceId = _pickSpaceFromList(_spaces);
+          final keepExplicitInitial = widget.initialSpaceId != null &&
+              widget.initialSpaceId!.isNotEmpty &&
+              _selectedSpaceId == widget.initialSpaceId &&
+              _allSpaces.any((s) => s.id == _selectedSpaceId);
+          if (!keepExplicitInitial &&
+              _pickerSpaces.isNotEmpty &&
+              !_pickerSpaces.any((s) => s.id == _selectedSpaceId)) {
+            _selectedSpaceId = _pickSpaceFromList(_pickerSpaces);
             changedSpace = true;
           }
           final nextCurrency = _activeCurrencyCode;
           if (!_amountEditedByUser &&
               (changedSpace || nextCurrency != prevCurrency)) {
-            final spaceNet =
-                _netForSpace(_selectedSpaceId) ?? _totalBreakdownNet();
+            final spaceNet = _netForSpace(_selectedSpaceId) ?? 0;
             if (spaceNet != 0) {
               _personPaidYou = spaceNet >= 0;
               _amountController.text =
                   _formatMajorInput(spaceNet, nextCurrency);
               _amountError = null;
+            } else {
+              _amountController.clear();
             }
           }
         });
@@ -526,6 +575,13 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
     _amountController.dispose();
     _noteController.dispose();
     super.dispose();
+  }
+
+  bool _hasOpenBalance(String spaceId) {
+    for (final item in widget.breakdown) {
+      if (item.spaceId == spaceId && item.netMinor != 0) return true;
+    }
+    return false;
   }
 
   String _pickInitialSpaceId() {
@@ -559,19 +615,27 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
     return null;
   }
 
-  int _totalBreakdownNet() {
-    return widget.breakdown.fold<int>(0, (sum, item) => sum + item.netMinor);
+  String _currencyForSpace(String? spaceId) {
+    if (spaceId != null) {
+      for (final space in _allSpaces) {
+        if (space.id == spaceId) return space.currencyCode;
+      }
+      for (final item in widget.breakdown) {
+        if (item.spaceId == spaceId) return item.currencyCode;
+      }
+    }
+    return widget.defaultCurrencyCode;
   }
 
   Space? get _selectedSpace {
-    for (final space in _spaces) {
+    for (final space in _allSpaces) {
       if (space.id == _selectedSpaceId) return space;
     }
     return null;
   }
 
   String get _activeCurrencyCode =>
-      _selectedSpace?.currencyCode ?? widget.defaultCurrencyCode;
+      _selectedSpace?.currencyCode ?? _currencyForSpace(_selectedSpaceId);
 
   void _onSpaceChanged(String? spaceId) {
     if (spaceId == null || spaceId == _selectedSpaceId) return;
@@ -584,13 +648,23 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
         if (!_amountEditedByUser) {
           _amountController.text =
               _formatMajorInput(net, _activeCurrencyCode);
+          _amountError = null;
         }
+      } else if (!_amountEditedByUser) {
+        _amountController.clear();
+        _amountError = null;
       }
     });
   }
 
   Future<void> _submit() async {
     if (_isSaving) return;
+    if (widget.person.isSelf || widget.person.id == selfPersonId) {
+      setState(
+        () => _submitError = 'You cannot record a settlement with yourself.',
+      );
+      return;
+    }
     final spaceId = _selectedSpaceId;
     if (spaceId == null || spaceId.isEmpty) {
       setState(() => _submitError = 'Choose a space for this settlement.');
@@ -666,8 +740,15 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
         : null;
     final selectedSpaceNet = _netForSpace(_selectedSpaceId);
 
+    final bottomPadding = math.max(
+      viewInsets.bottom,
+      MediaQuery.paddingOf(context).bottom,
+    );
+    final waitingForSpaces =
+        widget.initialSpaceId != null && !_spacesLoaded;
+
     return Padding(
-      padding: EdgeInsets.only(bottom: viewInsets.bottom),
+      padding: EdgeInsets.only(bottom: bottomPadding),
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(
           AppSpacing.xl,
@@ -689,20 +770,20 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
             SlidingSegmentedControl<bool>(
               selected: _personPaidYou,
               onChanged: (value) => setState(() => _personPaidYou = value),
-              options: [
+              options: const [
                 SegmentOption(
                   value: true,
-                  label: '${widget.person.name} paid you',
+                  label: 'They paid',
                 ),
                 SegmentOption(
                   value: false,
-                  label: 'You paid ${widget.person.name}',
+                  label: 'You paid',
                 ),
               ],
             ),
             const SizedBox(height: AppSpacing.lg),
             _SpaceDropdown(
-              spaces: _spaces,
+              spaces: _pickerSpaces,
               selectedSpaceId: _selectedSpaceId,
               onChanged: _onSpaceChanged,
             ),
@@ -710,8 +791,8 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
               const SizedBox(height: AppSpacing.xs + 2),
               Text(
                 selectedSpaceNet > 0
-                    ? '${widget.person.name} owes you ${Money(selectedSpaceNet, currency).format()} in this space.'
-                    : 'You owe ${widget.person.name} ${Money(-selectedSpaceNet, currency).format()} in this space.',
+                    ? '${widget.person.name} owes you ${Money(selectedSpaceNet, currency).format(trimZeroDecimals: widget.trimZeroDecimals)} in this space.'
+                    : 'You owe ${widget.person.name} ${Money(-selectedSpaceNet, currency).format(trimZeroDecimals: widget.trimZeroDecimals)} in this space.',
                 style: textTheme.bodySmall?.copyWith(
                   color: palette.inkSecondary,
                 ),
@@ -740,7 +821,7 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
             if (previewMinor != null && previewMinor > 0) ...[
               const SizedBox(height: AppSpacing.xs + 2),
               Text(
-                '= ${Money(previewMinor, currency).format()}',
+                '= ${Money(previewMinor, currency).format(trimZeroDecimals: widget.trimZeroDecimals)}',
                 style: AppTypography.amountSmall(palette).copyWith(
                   color: palette.accent,
                 ),
@@ -775,8 +856,17 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
             ],
             const SizedBox(height: AppSpacing.xl),
             FilledButton(
-              onPressed: _isSaving ? null : _submit,
-              child: const Text('Record settlement'),
+              onPressed: (_isSaving || waitingForSpaces) ? null : _submit,
+              child: _isSaving
+                  ? SizedBox(
+                      height: 18,
+                      width: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: palette.onAccent,
+                      ),
+                    )
+                  : const Text('Record settlement'),
             ),
           ],
         ),
@@ -795,6 +885,7 @@ class _QuickIouSheet extends StatefulWidget {
   final TransactionRepository transactionRepo;
   final SpaceRepository spaceRepo;
   final String defaultCurrencyCode;
+  final bool trimZeroDecimals;
 
   const _QuickIouSheet({
     required this.person,
@@ -802,6 +893,7 @@ class _QuickIouSheet extends StatefulWidget {
     required this.transactionRepo,
     required this.spaceRepo,
     required this.defaultCurrencyCode,
+    required this.trimZeroDecimals,
   });
 
   @override
@@ -814,6 +906,7 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
 
   StreamSubscription<List<Space>>? _spacesSub;
   List<Space> _spaces = const [];
+  bool _spacesLoaded = false;
   String? _selectedSpaceId;
   bool _personOwesYou = true;
   PaymentMethod _method = PaymentMethod.upi;
@@ -825,11 +918,15 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
   void initState() {
     super.initState();
     _selectedSpaceId = widget.initialSpaceId ?? defaultPersonalSpaceId;
-    _spacesSub = widget.spaceRepo.watchSpaces().listen(
+    _spacesSub = widget.spaceRepo.watchSpaces(includeArchived: false).listen(
       (spaces) {
         if (!mounted) return;
         setState(() {
-          _spaces = spaces;
+          _spaces = [
+            for (final space in spaces)
+              if (!space.isLocked && !space.isArchived) space,
+          ];
+          _spacesLoaded = true;
           if (_spaces.isNotEmpty &&
               !_spaces.any((s) => s.id == _selectedSpaceId)) {
             final preferred = widget.initialSpaceId ?? defaultPersonalSpaceId;
@@ -867,6 +964,12 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
 
   Future<void> _submit() async {
     if (_isSaving) return;
+    if (widget.person.isSelf || widget.person.id == selfPersonId) {
+      setState(
+        () => _submitError = 'You cannot record an IOU with yourself.',
+      );
+      return;
+    }
     final spaceId = _selectedSpaceId;
     if (spaceId == null || spaceId.isEmpty) {
       setState(() => _submitError = 'Choose a space for this IOU.');
@@ -974,8 +1077,16 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
         ? ExpressionParser.evaluateToMinor(rawInput, decimalDigits: digits)
         : null;
 
+    final isSelf = widget.person.isSelf || widget.person.id == selfPersonId;
+    final waitingForSpaces =
+        widget.initialSpaceId != null && !_spacesLoaded;
+    final bottomPadding = math.max(
+      viewInsets.bottom,
+      MediaQuery.paddingOf(context).bottom,
+    );
+
     return Padding(
-      padding: EdgeInsets.only(bottom: viewInsets.bottom),
+      padding: EdgeInsets.only(bottom: bottomPadding),
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(
           AppSpacing.xl,
@@ -993,18 +1104,24 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
               'Track a direct 1-on-1 balance with ${widget.person.name}.',
               style: textTheme.bodyMedium?.copyWith(color: palette.inkSecondary),
             ),
+            if (isSelf) ...[
+              const SizedBox(height: AppSpacing.md),
+              const _InlineErrorBanner(
+                message: 'You cannot record an IOU with yourself.',
+              ),
+            ],
             const SizedBox(height: AppSpacing.lg),
             SlidingSegmentedControl<bool>(
               selected: _personOwesYou,
               onChanged: (value) => setState(() => _personOwesYou = value),
-              options: [
+              options: const [
                 SegmentOption(
                   value: true,
-                  label: '${widget.person.name} owes you',
+                  label: 'Owes you',
                 ),
                 SegmentOption(
                   value: false,
-                  label: 'You owe ${widget.person.name}',
+                  label: 'You owe',
                 ),
               ],
             ),
@@ -1022,7 +1139,7 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
               controller: _amountController,
               keyboardType: TextInputType.text,
               textInputAction: TextInputAction.next,
-              autofocus: true,
+              autofocus: !isSelf,
               style: AppTypography.amountLarge(palette),
               decoration: InputDecoration(
                 labelText: 'Amount',
@@ -1038,7 +1155,7 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
             if (previewMinor != null && previewMinor > 0) ...[
               const SizedBox(height: AppSpacing.xs + 2),
               Text(
-                '= ${Money(previewMinor, currency).format()}',
+                '= ${Money(previewMinor, currency).format(trimZeroDecimals: widget.trimZeroDecimals)}',
                 style: AppTypography.amountSmall(palette).copyWith(
                   color: palette.accent,
                 ),
@@ -1073,8 +1190,19 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
             ],
             const SizedBox(height: AppSpacing.xl),
             FilledButton(
-              onPressed: _isSaving ? null : _submit,
-              child: const Text('Save IOU'),
+              onPressed: (_isSaving || isSelf || waitingForSpaces)
+                  ? null
+                  : _submit,
+              child: _isSaving
+                  ? SizedBox(
+                      height: 18,
+                      width: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: palette.onAccent,
+                      ),
+                    )
+                  : const Text('Save IOU'),
             ),
           ],
         ),

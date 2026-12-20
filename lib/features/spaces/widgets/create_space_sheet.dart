@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:collections/core/di/service_locator.dart';
 import 'package:collections/core/domain/domain.dart';
@@ -84,6 +85,7 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
   final Set<String> _selectedMemberIds = {};
 
   bool _saving = false;
+  bool _hasMonetaryData = false;
   Space? _createdSpace;
   String? _titleError;
   String? _targetError;
@@ -91,6 +93,8 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
   String? _submitError;
 
   bool get _isEditing => widget.existing != null;
+  bool get _kindLocked => widget.existing?.isDefaultPersonal == true;
+  bool get _currencyLocked => _isEditing && _hasMonetaryData;
 
   @override
   void initState() {
@@ -139,6 +143,20 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
         },
         onError: (_) {},
       );
+    } else if (existing != null) {
+      unawaited(_checkMonetaryData(existing.id));
+    }
+  }
+
+  Future<void> _checkMonetaryData(String spaceId) async {
+    try {
+      final hasData = await _spaceRepo.hasMonetaryData(spaceId);
+      if (!mounted) return;
+      if (hasData != _hasMonetaryData) {
+        setState(() => _hasMonetaryData = hasData);
+      }
+    } catch (_) {
+      // Best-effort check; server/repo validation still guards currency changes.
     }
   }
 
@@ -179,7 +197,7 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
   }
 
   void _selectKind(SpaceKind kind) {
-    if (_kind == kind) return;
+    if (_kindLocked || _kind == kind) return;
     AppHaptics.selection();
     setState(() {
       _kind = kind;
@@ -309,11 +327,27 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
         final memberIds = _kind == SpaceKind.personal
             ? const <String>[]
             : _selectedMemberIds.toList();
-        saved = _createdSpace ??
-            await _spaceRepo.createSpace(
-              space,
-              memberPersonIds: memberIds,
-            );
+        final previouslyCreated = _createdSpace;
+        if (previouslyCreated != null) {
+          saved = await _spaceRepo.updateSpace(
+            previouslyCreated.copyWith(
+              title: title,
+              description: description,
+              kind: _kind,
+              currencyCode: _currencyCode,
+              iconKey: _iconKey,
+              colorKey: _colorKey,
+              enabledModules: _enabledModules,
+              targetMinor: targetMinor,
+              perMemberTargetMinor: perMemberMinor,
+            ),
+          );
+        } else {
+          saved = await _spaceRepo.createSpace(
+            space,
+            memberPersonIds: memberIds,
+          );
+        }
         _createdSpace = saved;
         if (saved.enabledModules.contains(SpaceModule.sheet)) {
           await _sheetRepo.createDefaultColumnsAndRows(saved.id, rowCount: 5);
@@ -351,6 +385,8 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
     final viewInsets = MediaQuery.viewInsetsOf(context);
+    final bottomPadding =
+        math.max(viewInsets.bottom, MediaQuery.paddingOf(context).bottom);
     final showTarget =
         _kind == SpaceKind.collection || _kind == SpaceKind.plan;
     final showPerMember = _kind == SpaceKind.collection;
@@ -360,7 +396,7 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
     final currencySymbol = CurrencyInfo.of(_currencyCode).symbol;
 
     return Padding(
-      padding: EdgeInsets.only(bottom: viewInsets.bottom),
+      padding: EdgeInsets.only(bottom: bottomPadding),
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(
           AppSpacing.lg,
@@ -378,13 +414,21 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
             ),
             const SizedBox(height: AppSpacing.lg),
             _SectionLabel(label: 'Type'),
+            if (_kindLocked) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                'Default Personal space cannot change type',
+                style: textTheme.bodySmall?.copyWith(color: palette.inkMuted),
+              ),
+            ],
             const SizedBox(height: AppSpacing.sm),
             for (final kind in SpaceKind.values) ...[
               _KindOptionTile(
                 kind: kind,
                 selected: _kind == kind,
                 colorKey: _colorKey,
-                onTap: () => _selectKind(kind),
+                enabled: !_kindLocked,
+                onTap: _kindLocked ? null : () => _selectKind(kind),
               ),
               if (kind != SpaceKind.values.last)
                 const SizedBox(height: AppSpacing.sm),
@@ -421,9 +465,7 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
               const SizedBox(height: AppSpacing.md),
               TextField(
                 controller: _targetController,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
+                keyboardType: TextInputType.text,
                 decoration: InputDecoration(
                   labelText: _kind == SpaceKind.plan
                       ? 'Estimated budget'
@@ -443,9 +485,7 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
               const SizedBox(height: AppSpacing.md),
               TextField(
                 controller: _perMemberTargetController,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
+                keyboardType: TextInputType.text,
                 decoration: InputDecoration(
                   labelText: 'Per-member target',
                   hintText: 'Optional',
@@ -461,6 +501,13 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
             ],
             const SizedBox(height: AppSpacing.lg),
             _SectionLabel(label: 'Currency'),
+            if (_currencyLocked) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                'Currency locked after amounts are recorded',
+                style: textTheme.bodySmall?.copyWith(color: palette.inkMuted),
+              ),
+            ],
             const SizedBox(height: AppSpacing.sm),
             Wrap(
               spacing: AppSpacing.sm,
@@ -470,10 +517,12 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
                   ChoiceChip(
                     label: Text(code),
                     selected: _currencyCode == code,
-                    onSelected: (_) {
-                      AppHaptics.selection();
-                      setState(() => _currencyCode = code);
-                    },
+                    onSelected: _currencyLocked
+                        ? null
+                        : (_) {
+                            AppHaptics.selection();
+                            setState(() => _currencyCode = code);
+                          },
                   ),
               ],
             ),
@@ -641,13 +690,15 @@ class _KindOptionTile extends StatelessWidget {
   final SpaceKind kind;
   final bool selected;
   final String colorKey;
-  final VoidCallback onTap;
+  final bool enabled;
+  final VoidCallback? onTap;
 
   const _KindOptionTile({
     required this.kind,
     required this.selected,
     required this.colorKey,
-    required this.onTap,
+    this.enabled = true,
+    this.onTap,
   });
 
   @override
@@ -655,57 +706,60 @@ class _KindOptionTile extends StatelessWidget {
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
 
-    return TactilePressable(
-      onTap: onTap,
-      pressedScale: 0.99,
-      borderRadius: AppRadii.mdBorder,
-      child: Container(
-        padding: const EdgeInsets.all(AppSpacing.md),
-        decoration: BoxDecoration(
-          color: selected ? palette.accentSubtle : palette.surfaceRaised,
-          borderRadius: AppRadii.mdBorder,
-          border: Border.all(
-            color: selected ? palette.accent : palette.hairline,
-            width: selected ? 1.5 : 1,
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.6,
+      child: TactilePressable(
+        onTap: onTap,
+        pressedScale: 0.99,
+        borderRadius: AppRadii.mdBorder,
+        child: Container(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          decoration: BoxDecoration(
+            color: selected ? palette.accentSubtle : palette.surfaceRaised,
+            borderRadius: AppRadii.mdBorder,
+            border: Border.all(
+              color: selected ? palette.accent : palette.hairline,
+              width: selected ? 1.5 : 1,
+            ),
           ),
-        ),
-        child: Row(
-          children: [
-            SpaceBadge(
-              iconKey: kind.defaultIconKey,
-              colorKey: selected ? colorKey : 'slate',
-              size: 36,
-              iconSize: 18,
-            ),
-            const SizedBox(width: AppSpacing.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    kind.label,
-                    style: textTheme.bodyLarge?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: palette.inkPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    kind.subtitle,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: palette.inkSecondary,
-                    ),
-                  ),
-                ],
+          child: Row(
+            children: [
+              SpaceBadge(
+                iconKey: kind.defaultIconKey,
+                colorKey: selected ? colorKey : 'slate',
+                size: 36,
+                iconSize: 18,
               ),
-            ),
-            if (selected)
-              Icon(
-                Icons.check_circle_rounded,
-                size: 20,
-                color: palette.accent,
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      kind.label,
+                      style: textTheme.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: palette.inkPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      kind.subtitle,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-          ],
+              if (selected)
+                Icon(
+                  Icons.check_circle_rounded,
+                  size: 20,
+                  color: palette.accent,
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -778,18 +832,26 @@ class _ColorSwatch extends StatelessWidget {
     return TactilePressable(
       onTap: onTap,
       borderRadius: AppRadii.pillBorder,
-      child: Container(
-        width: 34,
-        height: 34,
-        decoration: BoxDecoration(
-          color: color,
-          shape: BoxShape.circle,
-          border: selected
-              ? Border.all(color: palette.inkPrimary, width: 2)
-              : null,
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: Center(
+          child: Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              border: selected
+                  ? Border.all(color: palette.inkPrimary, width: 2)
+                  : null,
+            ),
+            alignment: Alignment.center,
+            child: selected
+                ? Icon(Icons.check_rounded, size: 18, color: iconColor)
+                : null,
+          ),
         ),
-        alignment: Alignment.center,
-        child: selected ? Icon(Icons.check_rounded, size: 18, color: iconColor) : null,
       ),
     );
   }

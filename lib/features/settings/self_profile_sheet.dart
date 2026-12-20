@@ -275,20 +275,26 @@ class _AvatarColorSwatch extends StatelessWidget {
       child: TactilePressable(
         onTap: onTap,
         borderRadius: AppRadii.pillBorder,
-        child: Container(
-          width: 34,
-          height: 34,
-          decoration: BoxDecoration(
-            color: color,
-            shape: BoxShape.circle,
-            border: selected
-                ? Border.all(color: palette.inkPrimary, width: 2)
-                : null,
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Center(
+            child: Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+                border: selected
+                    ? Border.all(color: palette.inkPrimary, width: 2)
+                    : null,
+              ),
+              alignment: Alignment.center,
+              child: selected
+                  ? Icon(Icons.check_rounded, size: 18, color: checkColor)
+                  : null,
+            ),
           ),
-          alignment: Alignment.center,
-          child: selected
-              ? Icon(Icons.check_rounded, size: 18, color: checkColor)
-              : null,
         ),
       ),
     );

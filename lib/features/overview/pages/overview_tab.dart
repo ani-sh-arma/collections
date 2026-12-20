@@ -22,6 +22,7 @@ class OverviewTab extends StatelessWidget {
   final SettlementRepository? settlementRepository;
   final CategoryRepository? categoryRepository;
   final PersonRepository? personRepository;
+  final PreferencesRepository? preferencesRepository;
   final VoidCallback? onSeeAllSpaces;
   final VoidCallback? onOpenPeople;
   final ValueChanged<String>? onOpenSpace;
@@ -34,6 +35,7 @@ class OverviewTab extends StatelessWidget {
     this.settlementRepository,
     this.categoryRepository,
     this.personRepository,
+    this.preferencesRepository,
     this.onSeeAllSpaces,
     this.onOpenPeople,
     this.onOpenSpace,
@@ -42,6 +44,11 @@ class OverviewTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final resolvedPrefs = preferencesRepository ??
+        (sl.isRegistered<PreferencesRepository>()
+            ? sl<PreferencesRepository>()
+            : null);
+
     return BlocProvider<OverviewCubit>(
       create: (_) => OverviewCubit(
         spaceRepository: spaceRepository ?? sl<SpaceRepository>(),
@@ -50,6 +57,7 @@ class OverviewTab extends StatelessWidget {
         settlementRepository: settlementRepository ?? sl<SettlementRepository>(),
         categoryRepository: categoryRepository ?? sl<CategoryRepository>(),
         personRepository: personRepository ?? sl<PersonRepository>(),
+        preferencesRepository: resolvedPrefs,
       ),
       child: _OverviewTabBody(
         onSeeAllSpaces: onSeeAllSpaces,
@@ -107,11 +115,21 @@ class _OverviewTabBody extends StatelessWidget {
 
         return CustomScrollView(
           slivers: [
+            if (state.hasError)
+              SliverToBoxAdapter(
+                child: _InlineOverviewErrorBanner(
+                  message: state.errorMessage ?? 'Could not load overview.',
+                  onRetry: () => context.read<OverviewCubit>().retry(),
+                ),
+              ),
             SliverToBoxAdapter(
               child: _NetPositionStrip(
                 thisMonthSpendMinor: state.thisMonthSpendMinor,
                 totalOwedToYouMinor: state.totalOwedToYouMinor,
                 totalYouOweMinor: state.totalYouOweMinor,
+                owedToYouByCurrencyMinor: state.owedToYouByCurrencyMinor,
+                youOweByCurrencyMinor: state.youOweByCurrencyMinor,
+                personalCurrencyCode: state.personalCurrencyCode,
                 currencyCode: state.primaryCurrencyCode,
                 trimZeroDecimals: trimZeroDecimals,
                 onOpenPersonalSpace: () =>
@@ -153,14 +171,7 @@ class _OverviewTabBody extends StatelessWidget {
                   childCount: state.pinnedSpaces.length,
                 ),
               ),
-            ] else
-              SliverToBoxAdapter(
-                child: LedgerSectionHeader(
-                  title: 'Pinned spaces',
-                  actionLabel: 'See all',
-                  onAction: onSeeAllSpaces,
-                ),
-              ),
+            ],
             const SliverToBoxAdapter(
               child: LedgerSectionHeader(title: 'Recent'),
             ),
@@ -222,10 +233,61 @@ class _OverviewTabBody extends StatelessWidget {
   }
 }
 
+class _InlineOverviewErrorBanner extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+
+  const _InlineOverviewErrorBanner({
+    required this.message,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Container(
+      color: palette.outflow.withValues(alpha: 0.08),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.sm,
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.error_outline_rounded,
+            size: 16,
+            color: palette.outflow,
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Text(
+              message,
+              style: textTheme.bodySmall?.copyWith(color: palette.inkPrimary),
+            ),
+          ),
+          TextButton(
+            onPressed: onRetry,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+            ),
+            child: const Text('Retry'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _NetPositionStrip extends StatelessWidget {
   final int thisMonthSpendMinor;
   final int totalOwedToYouMinor;
   final int totalYouOweMinor;
+  final Map<String, int> owedToYouByCurrencyMinor;
+  final Map<String, int> youOweByCurrencyMinor;
+  final String personalCurrencyCode;
   final String currencyCode;
   final bool trimZeroDecimals;
   final VoidCallback onOpenPersonalSpace;
@@ -235,16 +297,32 @@ class _NetPositionStrip extends StatelessWidget {
     required this.thisMonthSpendMinor,
     required this.totalOwedToYouMinor,
     required this.totalYouOweMinor,
+    required this.owedToYouByCurrencyMinor,
+    required this.youOweByCurrencyMinor,
+    required this.personalCurrencyCode,
     required this.currencyCode,
     required this.trimZeroDecimals,
     required this.onOpenPersonalSpace,
     this.onOpenPeople,
   });
 
+  String _formatExtraCurrencies(Map<String, int> byCurrency) {
+    final extras = byCurrency.entries
+        .where((e) => e.key != currencyCode && e.value != 0)
+        .map(
+          (e) =>
+              '+ ${Money(e.value, e.key).format(trimZeroDecimals: trimZeroDecimals)}',
+        )
+        .toList();
+    return extras.join(' · ');
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
+    final extraOwed = _formatExtraCurrencies(owedToYouByCurrencyMinor);
+    final extraOwe = _formatExtraCurrencies(youOweByCurrencyMinor);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -276,7 +354,7 @@ class _NetPositionStrip extends StatelessWidget {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerRight,
                       child: AnimatedAmount(
-                        money: Money(thisMonthSpendMinor, currencyCode),
+                        money: Money(thisMonthSpendMinor, personalCurrencyCode),
                         trimZeroDecimals: trimZeroDecimals,
                         style: AppTypography.amountHero(palette),
                       ),
@@ -312,12 +390,27 @@ class _NetPositionStrip extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 2),
-                      AnimatedAmount(
-                        money: Money(totalOwedToYouMinor, currencyCode),
-                        trimZeroDecimals: trimZeroDecimals,
-                        style: AppTypography.amountBody(palette),
-                        color: palette.inflow,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: AnimatedAmount(
+                          money: Money(totalOwedToYouMinor, currencyCode),
+                          trimZeroDecimals: trimZeroDecimals,
+                          style: AppTypography.amountBody(palette),
+                          color: palette.inflow,
+                        ),
                       ),
+                      if (extraOwed.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          extraOwed,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: palette.inflow.withValues(alpha: 0.85),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -339,12 +432,27 @@ class _NetPositionStrip extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 2),
-                      AnimatedAmount(
-                        money: Money(totalYouOweMinor, currencyCode),
-                        trimZeroDecimals: trimZeroDecimals,
-                        style: AppTypography.amountBody(palette),
-                        color: palette.outflow,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: AnimatedAmount(
+                          money: Money(totalYouOweMinor, currencyCode),
+                          trimZeroDecimals: trimZeroDecimals,
+                          style: AppTypography.amountBody(palette),
+                          color: palette.outflow,
+                        ),
                       ),
+                      if (extraOwe.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          extraOwe,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            color: palette.outflow.withValues(alpha: 0.85),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

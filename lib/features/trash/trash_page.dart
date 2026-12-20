@@ -49,6 +49,7 @@ class _TrashPageState extends State<TrashPage> {
 
   bool _loadedTrashedSpaces = false;
   bool _loadedTrashedTransactions = false;
+  bool _loadedActiveSpaces = false;
   bool _isEmptying = false;
   bool _confirmingDialog = false;
 
@@ -126,6 +127,7 @@ class _TrashPageState extends State<TrashPage> {
       (spaces) {
         if (!mounted) return;
         setState(() {
+          _loadedActiveSpaces = true;
           _streamErrors.remove(_activeSpacesErrorKey);
           _activeSpaceTitles = {
             for (final space in spaces) space.id: space.title,
@@ -330,13 +332,19 @@ class _TrashPageState extends State<TrashPage> {
   }
 
   Future<void> _confirmEmptyTrash() async {
-    if (_isEmptying || !_hasItems) return;
-    final confirmed = await _confirmPermanentDelete(
-      title: 'Empty trash?',
-      message:
-          'All deleted spaces and entries will be permanently removed. This cannot be undone.',
-      confirmLabel: 'Empty trash',
-    );
+    if (_isEmptying || _confirmingDialog || !_hasItems) return;
+    _confirmingDialog = true;
+    final bool confirmed;
+    try {
+      confirmed = await _confirmPermanentDelete(
+        title: 'Empty trash?',
+        message:
+            'All deleted spaces and entries will be permanently removed. This cannot be undone.',
+        confirmLabel: 'Empty trash',
+      );
+    } finally {
+      _confirmingDialog = false;
+    }
     if (!confirmed || !mounted) return;
 
     final spacesSnapshot = List<Space>.of(_trashedSpaces);
@@ -420,7 +428,9 @@ class _TrashPageState extends State<TrashPage> {
       );
     }
 
-    if (!_loadedTrashedSpaces || !_loadedTrashedTransactions) {
+    if (!_loadedTrashedSpaces ||
+        !_loadedTrashedTransactions ||
+        !_loadedActiveSpaces) {
       return const Center(child: CircularProgressIndicator());
     }
 

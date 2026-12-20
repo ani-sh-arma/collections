@@ -8,6 +8,7 @@ import 'package:collections/core/repositories/drift/drift_person_repository.dart
 import 'package:collections/core/repositories/drift/drift_settlement_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
+import 'package:collections/core/repositories/preferences_repository.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/common/space_summary_tile.dart';
@@ -51,6 +52,7 @@ void main() {
   }
 
   Widget buildOverview({
+    PreferencesRepository? preferencesRepository,
     VoidCallback? onSeeAllSpaces,
     VoidCallback? onOpenPeople,
     ValueChanged<String>? onOpenSpace,
@@ -69,6 +71,7 @@ void main() {
             settlementRepository: settlementRepo,
             categoryRepository: categoryRepo,
             personRepository: personRepo,
+            preferencesRepository: preferencesRepository,
             onSeeAllSpaces: onSeeAllSpaces,
             onOpenPeople: onOpenPeople,
             onOpenSpace: onOpenSpace,
@@ -428,6 +431,159 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(SpaceSummaryTile), findsNWidgets(4));
+
+    await drainAndDispose(tester);
+  });
+
+  testWidgets('keeps multi-currency net position separate per currency',
+      (tester) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final meta = SyncMetadata.initial(nowMs: now);
+
+    await addPerson('p_alice', 'Alice');
+    await addSpace(
+      id: 'space_inr',
+      title: 'Mumbai dinner',
+      memberPersonIds: ['p_alice'],
+    );
+    await spaceRepo.createSpace(
+      Space(
+        id: 'space_usd',
+        title: 'NYC trip',
+        kind: SpaceKind.split,
+        currencyCode: 'USD',
+        iconKey: 'flight',
+        colorKey: 'jade',
+        dateMs: now,
+        sync: meta,
+      ),
+      memberPersonIds: ['p_alice'],
+    );
+
+    // INR: self pays 1000, split equally -> Alice owes ₹500
+    await txRepo.saveTransaction(
+      transaction: LedgerTransaction(
+        id: 'tx_inr',
+        spaceId: 'space_inr',
+        title: 'Dinner',
+        type: TransactionType.expense,
+        amountMinor: 100000,
+        currencyCode: 'INR',
+        splitMode: SplitMode.equal,
+        occurredAtMs: now,
+        sync: meta,
+      ),
+      payments: [
+        TransactionPayment(
+          id: 'pay_inr',
+          transactionId: 'tx_inr',
+          personId: selfPersonId,
+          amountMinor: 100000,
+          sync: meta,
+        ),
+      ],
+      splits: [
+        TransactionSplit(
+          id: 'spl_inr_a',
+          transactionId: 'tx_inr',
+          personId: selfPersonId,
+          shareMinor: 50000,
+          sync: meta,
+        ),
+        TransactionSplit(
+          id: 'spl_inr_b',
+          transactionId: 'tx_inr',
+          personId: 'p_alice',
+          shareMinor: 50000,
+          sync: meta,
+        ),
+      ],
+    );
+
+    // USD: self pays $20, split equally -> Alice owes $10
+    await txRepo.saveTransaction(
+      transaction: LedgerTransaction(
+        id: 'tx_usd',
+        spaceId: 'space_usd',
+        title: 'Coffee',
+        type: TransactionType.expense,
+        amountMinor: 2000,
+        currencyCode: 'USD',
+        splitMode: SplitMode.equal,
+        occurredAtMs: now + 1000,
+        sync: meta,
+      ),
+      payments: [
+        TransactionPayment(
+          id: 'pay_usd',
+          transactionId: 'tx_usd',
+          personId: selfPersonId,
+          amountMinor: 2000,
+          sync: meta,
+        ),
+      ],
+      splits: [
+        TransactionSplit(
+          id: 'spl_usd_a',
+          transactionId: 'tx_usd',
+          personId: selfPersonId,
+          shareMinor: 1000,
+          sync: meta,
+        ),
+        TransactionSplit(
+          id: 'spl_usd_b',
+          transactionId: 'tx_usd',
+          personId: 'p_alice',
+          shareMinor: 1000,
+          sync: meta,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(buildOverview());
+    await tester.pumpAndSettle();
+
+    expect(find.text('₹500'), findsOneWidget);
+    expect(find.text(r'+ $10'), findsOneWidget);
+    // Must not sum raw minor units into ₹510.
+    expect(find.text('₹510'), findsNothing);
+
+    await drainAndDispose(tester);
+  });
+
+  testWidgets(
+      'keeps Personal monthly spend in INR when default currency changes to USD',
+      (tester) async {
+    final prefs = InMemoryPreferencesRepository(defaultCurrencyCode: 'INR');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final meta = SyncMetadata.initial(nowMs: now);
+
+    await txRepo.saveTransaction(
+      transaction: LedgerTransaction(
+        id: 'tx_personal_inr',
+        spaceId: defaultPersonalSpaceId,
+        type: TransactionType.expense,
+        title: 'Groceries',
+        amountMinor: 50000, // ₹500
+        currencyCode: 'INR',
+        occurredAtMs: now,
+        splitMode: SplitMode.none,
+        sync: meta,
+      ),
+      payments: const [],
+      splits: const [],
+    );
+
+    await tester.pumpWidget(buildOverview(preferencesRepository: prefs));
+    await tester.pumpAndSettle();
+    expect(find.text('₹500'), findsWidgets);
+
+    await prefs.setDefaultCurrencyCode('USD');
+    await tester.pumpAndSettle();
+
+    // Personal space spend stays formatted in INR (not mislabeled as $500).
+    expect(find.text('₹500'), findsWidgets);
+    expect(find.text(r'$500'), findsNothing);
 
     await drainAndDispose(tester);
   });

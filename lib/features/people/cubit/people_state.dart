@@ -5,37 +5,78 @@ import 'package:equatable/equatable.dart';
 class PeopleState extends Equatable {
   final List<PersonCrossSpaceBalance> entries;
   final String currencyCode;
+  final bool trimZeroDecimals;
   final bool isLoading;
   final String? errorMessage;
 
   const PeopleState({
     this.entries = const [],
     this.currencyCode = 'INR',
+    this.trimZeroDecimals = true,
     this.isLoading = false,
     this.errorMessage,
   });
 
-  /// Total positive balance owed to the current user across all people.
-  int get totalOwedToYouMinor => entries.fold<int>(
-        0,
-        (sum, entry) => entry.totalNetMinor > 0 ? sum + entry.totalNetMinor : sum,
-      );
+  /// Non-zero positive totals owed to the current user, grouped by currency.
+  Map<String, int> get owedToYouByCurrencyMinor {
+    final sums = <String, int>{};
+    for (final entry in entries) {
+      for (final currencyEntry in entry.totalsByCurrencyMinor.entries) {
+        if (currencyEntry.value > 0) {
+          sums[currencyEntry.key] =
+              (sums[currencyEntry.key] ?? 0) + currencyEntry.value;
+        }
+      }
+    }
+    final keys = sums.keys.toList()..sort();
+    return {for (final k in keys) k: sums[k]!};
+  }
 
-  /// Total positive magnitude the current user owes across all people.
-  int get totalYouOweMinor => entries.fold<int>(
-        0,
-        (sum, entry) => entry.totalNetMinor < 0 ? sum - entry.totalNetMinor : sum,
-      );
+  /// Non-zero positive magnitudes the current user owes, grouped by currency.
+  Map<String, int> get youOweByCurrencyMinor {
+    final sums = <String, int>{};
+    for (final entry in entries) {
+      for (final currencyEntry in entry.totalsByCurrencyMinor.entries) {
+        if (currencyEntry.value < 0) {
+          sums[currencyEntry.key] =
+              (sums[currencyEntry.key] ?? 0) - currencyEntry.value;
+        }
+      }
+    }
+    final keys = sums.keys.toList()..sort();
+    return {for (final k in keys) k: sums[k]!};
+  }
 
-  /// Overall net balance (`> 0` means owed to you, `< 0` means you owe).
-  int get netMinor => entries.fold<int>(
-        0,
-        (sum, entry) => sum + entry.totalNetMinor,
-      );
+  /// Non-zero overall net balances grouped by normalized currency code.
+  Map<String, int> get netByCurrencyMinor {
+    final sums = <String, int>{};
+    for (final entry in entries) {
+      for (final currencyEntry in entry.totalsByCurrencyMinor.entries) {
+        sums[currencyEntry.key] =
+            (sums[currencyEntry.key] ?? 0) + currencyEntry.value;
+      }
+    }
+    final keys = sums.entries
+        .where((e) => e.value != 0)
+        .map((e) => e.key)
+        .toList()
+      ..sort();
+    return {for (final k in keys) k: sums[k]!};
+  }
+
+  /// Total positive balance owed to the current user in [currencyCode].
+  int get totalOwedToYouMinor => owedToYouByCurrencyMinor[currencyCode] ?? 0;
+
+  /// Total positive magnitude the current user owes in [currencyCode].
+  int get totalYouOweMinor => youOweByCurrencyMinor[currencyCode] ?? 0;
+
+  /// Overall net balance in [currencyCode] (`> 0` owed to you, `< 0` you owe).
+  int get netMinor => netByCurrencyMinor[currencyCode] ?? 0;
 
   PeopleState copyWith({
     List<PersonCrossSpaceBalance>? entries,
     String? currencyCode,
+    bool? trimZeroDecimals,
     bool? isLoading,
     String? errorMessage,
     bool clearError = false,
@@ -43,11 +84,18 @@ class PeopleState extends Equatable {
     return PeopleState(
       entries: entries ?? this.entries,
       currencyCode: currencyCode ?? this.currencyCode,
+      trimZeroDecimals: trimZeroDecimals ?? this.trimZeroDecimals,
       isLoading: isLoading ?? this.isLoading,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }
 
   @override
-  List<Object?> get props => [entries, currencyCode, isLoading, errorMessage];
+  List<Object?> get props => [
+        entries,
+        currencyCode,
+        trimZeroDecimals,
+        isLoading,
+        errorMessage,
+      ];
 }

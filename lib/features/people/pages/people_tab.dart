@@ -40,6 +40,16 @@ class PeopleTab extends StatelessWidget {
     return 'INR';
   }
 
+  bool _trimZeroDecimals() {
+    if (preferencesRepository != null) {
+      return preferencesRepository!.getTrimZeroDecimals();
+    }
+    if (sl.isRegistered<PreferencesRepository>()) {
+      return sl<PreferencesRepository>().getTrimZeroDecimals();
+    }
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final resolvedPersonRepo = personRepository ?? sl<PersonRepository>();
@@ -57,6 +67,7 @@ class PeopleTab extends StatelessWidget {
         personRepo: resolvedPersonRepo,
         settlementRepo: resolvedSettlementRepo,
         currencyCode: _currencyCode(),
+        trimZeroDecimals: _trimZeroDecimals(),
       ),
       child: _PeopleTabBody(
         personRepository: resolvedPersonRepo,
@@ -97,9 +108,11 @@ class _PeopleTabBody extends StatelessWidget {
 
   Future<void> _showPersonActions(
     BuildContext context,
-    Person person,
+    PersonCrossSpaceBalance entry,
   ) async {
+    final person = entry.person;
     final cubit = context.read<PeopleCubit>();
+    final messenger = ScaffoldMessenger.of(context);
     final action = await showModalBottomSheet<_PersonAction>(
       context: context,
       useSafeArea: true,
@@ -164,12 +177,15 @@ class _PeopleTabBody extends StatelessWidget {
       return;
     }
 
+    final hasUnsettled = !entry.isSettled;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: Text('Remove ${person.name}?'),
-        content: const Text(
-          'They will be hidden from your people list. Existing spaces and expenses stay intact.',
+        content: Text(
+          hasUnsettled
+              ? 'This contact still has unsettled balances. Removing them hides their balance from People and Overview until restored.'
+              : 'They will be hidden from your people list. Existing spaces and expenses stay intact.',
         ),
         actions: [
           TextButton(
@@ -179,7 +195,7 @@ class _PeopleTabBody extends StatelessWidget {
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: dialogContext.palette.outflow,
-              foregroundColor: Colors.white,
+              foregroundColor: dialogContext.palette.onOutflow,
             ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: const Text('Remove'),
@@ -190,71 +206,136 @@ class _PeopleTabBody extends StatelessWidget {
 
     if (confirmed != true || !context.mounted) return;
     await AppHaptics.medium();
-    await cubit.softDeletePerson(person.id);
+    try {
+      await cubit.softDeletePerson(person.id);
+      if (!context.mounted) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text('Removed ${person.name}'),
+            action: SnackBarAction(
+              label: 'Undo',
+              onPressed: () async {
+                try {
+                  await cubit.restorePerson(person.id);
+                } catch (_) {
+                  messenger
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: Text('Could not restore ${person.name}.'),
+                      ),
+                    );
+                }
+              },
+            ),
+          ),
+        );
+    } catch (_) {
+      if (!context.mounted) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('Could not remove ${person.name}.')),
+        );
+    }
+  }
+
+  Widget _buildContent(
+    BuildContext context,
+    PeopleState state, {
+    required String currencyCode,
+    required bool trimZeroDecimals,
+  }) {
+    if (state.isLoading && state.entries.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
+    if (state.errorMessage != null && state.entries.isEmpty) {
+      return ErrorRecoveryView(
+        title: 'Could not load people',
+        message: state.errorMessage,
+        onRetry: () => context.read<PeopleCubit>().retry(),
+      );
+    }
+
+    if (state.entries.isEmpty) {
+      return EmptyStateView(
+        icon: Icons.people_outline_rounded,
+        title: 'No people yet',
+        message:
+            'Add friends, flatmates, or teammates to track IOUs and settle up across spaces.',
+        actionLabel: 'Add person',
+        onAction: () => showPersonFormSheet(
+          context,
+          personRepo: personRepository,
+        ),
+      );
+    }
+
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 96),
+      children: [
+        _PeopleSummaryStrip(
+          state: state,
+          defaultCurrencyCode: currencyCode,
+          trimZeroDecimals: trimZeroDecimals,
+        ),
+        LedgerSectionHeader(
+          title: 'Contacts',
+          actionLabel: 'Add person',
+          onAction: () => showPersonFormSheet(
+            context,
+            personRepo: personRepository,
+          ),
+        ),
+        const Divider(height: 1),
+        for (var i = 0; i < state.entries.length; i++) ...[
+          _PersonRow(
+            entry: state.entries[i],
+            defaultCurrencyCode: currencyCode,
+            trimZeroDecimals: trimZeroDecimals,
+            onTap: () => _openPerson(context, state.entries[i].person.id),
+            onLongPress: () => _showPersonActions(context, state.entries[i]),
+            onSettle: () => showSettleUpSheet(
+              context,
+              person: state.entries[i].person,
+              breakdown: state.entries[i].breakdown,
+              settlementRepo: settlementRepository,
+              spaceRepo: spaceRepository,
+              prefs: preferencesRepository,
+            ),
+          ),
+          const Divider(height: 1, indent: 68),
+        ],
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final prefs = preferencesRepository;
     return BlocBuilder<PeopleCubit, PeopleState>(
       builder: (context, state) {
-        if (state.isLoading && state.entries.isEmpty) {
-          return const Center(child: CircularProgressIndicator());
-        }
-
-        if (state.errorMessage != null && state.entries.isEmpty) {
-          return ErrorRecoveryView(
-            title: 'Could not load people',
-            message: state.errorMessage,
-            onRetry: () => context.read<PeopleCubit>().retry(),
+        if (prefs == null) {
+          return _buildContent(
+            context,
+            state,
+            currencyCode: state.currencyCode,
+            trimZeroDecimals: state.trimZeroDecimals,
           );
         }
-
-        if (state.entries.isEmpty) {
-          return EmptyStateView(
-            icon: Icons.people_outline_rounded,
-            title: 'No people yet',
-            message:
-                'Add friends, flatmates, or teammates to track IOUs and settle up across spaces.',
-            actionLabel: 'Add person',
-            onAction: () => showPersonFormSheet(
+        return ValueListenableBuilder<UserPreferences>(
+          valueListenable: prefs.preferencesListenable,
+          builder: (context, userPrefs, _) {
+            return _buildContent(
               context,
-              personRepo: personRepository,
-            ),
-          );
-        }
-
-        return ListView(
-          padding: const EdgeInsets.only(bottom: 96),
-          children: [
-            _PeopleSummaryStrip(state: state),
-            LedgerSectionHeader(
-              title: 'Contacts',
-              actionLabel: 'Add person',
-              onAction: () => showPersonFormSheet(
-                context,
-                personRepo: personRepository,
-              ),
-            ),
-            const Divider(height: 1),
-            for (var i = 0; i < state.entries.length; i++) ...[
-              _PersonRow(
-                entry: state.entries[i],
-                currencyCode: state.currencyCode,
-                onTap: () => _openPerson(context, state.entries[i].person.id),
-                onLongPress: () =>
-                    _showPersonActions(context, state.entries[i].person),
-                onSettle: () => showSettleUpSheet(
-                  context,
-                  person: state.entries[i].person,
-                  breakdown: state.entries[i].breakdown,
-                  settlementRepo: settlementRepository,
-                  spaceRepo: spaceRepository,
-                  prefs: preferencesRepository,
-                ),
-              ),
-              const Divider(height: 1, indent: 68),
-            ],
-          ],
+              state,
+              currencyCode: userPrefs.defaultCurrencyCode,
+              trimZeroDecimals: userPrefs.trimZeroDecimals,
+            );
+          },
         );
       },
     );
@@ -265,16 +346,66 @@ enum _PersonAction { edit, remove }
 
 class _PeopleSummaryStrip extends StatelessWidget {
   final PeopleState state;
+  final String defaultCurrencyCode;
+  final bool trimZeroDecimals;
 
-  const _PeopleSummaryStrip({required this.state});
+  const _PeopleSummaryStrip({
+    required this.state,
+    required this.defaultCurrencyCode,
+    required this.trimZeroDecimals,
+  });
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
-    final currency = state.currencyCode;
-    final owedText = Money(state.totalOwedToYouMinor, currency).format();
-    final oweText = Money(state.totalYouOweMinor, currency).format();
+
+    final owedByCurrency = state.owedToYouByCurrencyMinor;
+    final oweByCurrency = state.youOweByCurrencyMinor;
+    final netByCurrency = state.netByCurrencyMinor;
+
+    final activeCurrencies = <String>{
+      ...owedByCurrency.keys,
+      ...oweByCurrency.keys,
+      ...netByCurrency.keys,
+    }.toList()
+      ..sort();
+
+    final primaryCurrency = activeCurrencies.contains(defaultCurrencyCode)
+        ? defaultCurrencyCode
+        : (activeCurrencies.isNotEmpty
+            ? activeCurrencies.first
+            : defaultCurrencyCode);
+    final secondaryCurrencies =
+        activeCurrencies.where((c) => c != primaryCurrency).toList();
+
+    final primaryNet = netByCurrency[primaryCurrency] ?? 0;
+    final primaryOwed = owedByCurrency[primaryCurrency] ?? 0;
+    final primaryOwe = oweByCurrency[primaryCurrency] ?? 0;
+
+    final owedText = Money(primaryOwed, primaryCurrency)
+        .format(trimZeroDecimals: trimZeroDecimals);
+    final oweText = Money(primaryOwe, primaryCurrency)
+        .format(trimZeroDecimals: trimZeroDecimals);
+    final extraOwed = owedByCurrency.entries
+        .where((e) => e.key != primaryCurrency && e.value != 0)
+        .map(
+          (e) =>
+              '+ ${Money(e.value, e.key).format(trimZeroDecimals: trimZeroDecimals)}',
+        )
+        .join(' · ');
+    final extraOwe = oweByCurrency.entries
+        .where((e) => e.key != primaryCurrency && e.value != 0)
+        .map(
+          (e) =>
+              '+ ${Money(e.value, e.key).format(trimZeroDecimals: trimZeroDecimals)}',
+        )
+        .join(' · ');
+    final owedDisplay =
+        extraOwed.isEmpty ? owedText : '$owedText $extraOwed';
+    final oweDisplay = extraOwe.isEmpty ? oweText : '$oweText $extraOwe';
+    final hasAnyOwed = owedByCurrency.values.any((v) => v > 0);
+    final hasAnyOwe = oweByCurrency.values.any((v) => v > 0);
 
     return Container(
       width: double.infinity,
@@ -297,29 +428,60 @@ class _PeopleSummaryStrip extends StatelessWidget {
             style: textTheme.bodyMedium?.copyWith(color: palette.inkSecondary),
           ),
           const SizedBox(height: AppSpacing.xs),
-          AnimatedAmount(
-            money: Money(state.netMinor, currency),
-            showSign: true,
-            colorBySign: true,
-            style: AppTypography.amountHero(palette),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 360),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: AnimatedAmount(
+                money: Money(primaryNet, primaryCurrency),
+                showSign: true,
+                colorBySign: true,
+                trimZeroDecimals: trimZeroDecimals,
+                style: AppTypography.amountHero(palette),
+              ),
+            ),
           ),
+          if (secondaryCurrencies.isNotEmpty) ...[
+            const SizedBox(height: AppSpacing.xs),
+            Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: 2,
+              children: [
+                for (final code in secondaryCurrencies)
+                  Text(
+                    Money(netByCurrency[code] ?? 0, code).format(
+                      showSign: true,
+                      trimZeroDecimals: trimZeroDecimals,
+                    ),
+                    style: AppTypography.amountSmall(palette).copyWith(
+                      color: (netByCurrency[code] ?? 0) > 0
+                          ? palette.inflow
+                          : (netByCurrency[code] ?? 0) < 0
+                              ? palette.outflow
+                              : palette.inkSecondary,
+                    ),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: AppSpacing.md),
           Wrap(
             spacing: AppSpacing.xl,
             runSpacing: AppSpacing.xs,
             children: [
               Text(
-                "You're owed $owedText",
+                "You're owed $owedDisplay",
                 style: AppTypography.amountSmall(palette).copyWith(
-                  color: state.totalOwedToYouMinor > 0
+                  color: hasAnyOwed
                       ? palette.inflow
                       : palette.inkSecondary,
                 ),
               ),
               Text(
-                'You owe $oweText',
+                'You owe $oweDisplay',
                 style: AppTypography.amountSmall(palette).copyWith(
-                  color: state.totalYouOweMinor > 0
+                  color: hasAnyOwe
                       ? palette.outflow
                       : palette.inkSecondary,
                 ),
@@ -334,14 +496,16 @@ class _PeopleSummaryStrip extends StatelessWidget {
 
 class _PersonRow extends StatelessWidget {
   final PersonCrossSpaceBalance entry;
-  final String currencyCode;
+  final String defaultCurrencyCode;
+  final bool trimZeroDecimals;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
   final VoidCallback onSettle;
 
   const _PersonRow({
     required this.entry,
-    required this.currencyCode,
+    required this.defaultCurrencyCode,
+    required this.trimZeroDecimals,
     required this.onTap,
     required this.onLongPress,
     required this.onSettle,
@@ -358,7 +522,15 @@ class _PersonRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
-    final isSettled = entry.totalNetMinor == 0;
+    final totals = entry.totalsByCurrencyMinor;
+    final isSettled = entry.isSettled;
+    final primaryCurrency = totals.containsKey(defaultCurrencyCode)
+        ? defaultCurrencyCode
+        : (totals.keys.isNotEmpty ? totals.keys.first : defaultCurrencyCode);
+    final primaryAmount = totals[primaryCurrency] ?? 0;
+    final secondaryEntries = totals.entries
+        .where((e) => e.key != primaryCurrency)
+        .toList();
 
     return TactilePressable(
       onTap: onTap,
@@ -410,22 +582,53 @@ class _PersonRow extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  AnimatedAmount(
-                    money: Money(entry.totalNetMinor, currencyCode),
-                    showSign: true,
-                    colorBySign: true,
-                    style: AppTypography.amountBody(palette),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 148),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: AnimatedAmount(
+                        money: Money(primaryAmount, primaryCurrency),
+                        showSign: true,
+                        colorBySign: true,
+                        trimZeroDecimals: trimZeroDecimals,
+                        style: AppTypography.amountBody(palette),
+                      ),
+                    ),
                   ),
+                  if (secondaryEntries.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 148),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          secondaryEntries
+                              .map(
+                                (e) => Money(e.value, e.key).format(
+                                  showSign: true,
+                                  trimZeroDecimals: trimZeroDecimals,
+                                ),
+                              )
+                              .join(' · '),
+                          style: AppTypography.amountSmall(palette).copyWith(
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 2),
                   TextButton(
                     onPressed: onSettle,
                     style: TextButton.styleFrom(
-                      minimumSize: const Size(0, 28),
+                      minimumSize: const Size(0, 36),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.xs + 2,
-                        vertical: 2,
+                        horizontal: AppSpacing.sm,
+                        vertical: AppSpacing.xs,
                       ),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      visualDensity: VisualDensity.compact,
                     ),
                     child: const Text('Settle'),
                   ),
