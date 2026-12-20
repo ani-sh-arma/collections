@@ -87,6 +87,7 @@ class SheetTab extends StatefulWidget {
 class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
   final TextEditingController _searchController = TextEditingController();
   late SheetCubit _cubit;
+  bool _isPoppingAfterFlush = false;
 
   SheetCubit _createCubit() => SheetCubit(
     spaceId: widget.space.id,
@@ -199,8 +200,10 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
     _showSnackBar('Summary copied.');
   }
 
+  bool get _isReadOnly => widget.space.isLocked || widget.space.isArchived;
+
   Future<void> _openAddRow() async {
-    if (widget.space.isLocked || !mounted) return;
+    if (_isReadOnly || !mounted) return;
     final result = await showAddSheetRowSheet(
       context,
       space: widget.space,
@@ -215,7 +218,7 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
   }
 
   Future<void> _openEditRow(SheetRow row) async {
-    if (widget.space.isLocked || !mounted) return;
+    if (_isReadOnly || !mounted) return;
     await _cubit.flushPendingWrites();
     if (!mounted) return;
     SheetRow latestRow = row;
@@ -257,7 +260,7 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
   }
 
   Future<void> _openAddColumn() async {
-    if (widget.space.isLocked || !mounted) return;
+    if (_isReadOnly || !mounted) return;
     final columns = _cubit.state.data.columns;
     final result = await showSheetColumnSheet(
       context,
@@ -270,7 +273,7 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
   }
 
   Future<void> _openEditColumn(SheetColumn column) async {
-    if (widget.space.isLocked || !mounted) return;
+    if (_isReadOnly || !mounted) return;
     final columns = _cubit.state.data.columns;
     final result = await showSheetColumnSheet(
       context,
@@ -289,15 +292,22 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) {
-          unawaited(_cubit.flushPendingWrites());
-        }
-      },
-      child: BlocProvider<SheetCubit>.value(
-        value: _cubit,
-        child: BlocListener<SheetCubit, SheetState>(
+    return BlocProvider<SheetCubit>.value(
+      value: _cubit,
+      child: BlocSelector<SheetCubit, SheetState, int>(
+        selector: (state) => state.pendingWriteCount,
+        builder: (context, pendingWriteCount) => PopScope(
+          canPop: pendingWriteCount == 0 || _isPoppingAfterFlush,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop || _isPoppingAfterFlush) return;
+            _isPoppingAfterFlush = true;
+            unawaited(() async {
+              await _cubit.flushPendingWrites();
+              if (!context.mounted) return;
+              Navigator.of(context).pop();
+            }());
+          },
+          child: BlocListener<SheetCubit, SheetState>(
           listenWhen: (previous, current) =>
               previous.effectVersion != current.effectVersion &&
               current.effectMessage != null,
@@ -371,7 +381,7 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
                     _SheetToolbar(
                       searchController: _searchController,
                       state: state,
-                      isLocked: widget.space.isLocked,
+                      isLocked: _isReadOnly,
                       onSelectStatus: (status) {
                         unawaited(AppHaptics.selection());
                         _cubit.setStatusFilter(status);
@@ -386,13 +396,15 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
                     EmptyStateView(
                       icon: Icons.table_chart_outlined,
                       title: 'No sheet yet',
-                      message: widget.space.isLocked
-                          ? 'This space is locked and has no sheet rows.'
+                      message: _isReadOnly
+                          ? (widget.space.isArchived
+                              ? 'This space is archived and has no sheet rows.'
+                              : 'This space is locked and has no sheet rows.')
                           : 'Create the default columns to start tracking entries.',
-                      actionLabel: widget.space.isLocked
+                      actionLabel: _isReadOnly
                           ? null
                           : 'Create default sheet',
-                      onAction: widget.space.isLocked
+                      onAction: _isReadOnly
                           ? null
                           : () => unawaited(_cubit.ensureDefaultSheet()),
                     )
@@ -409,10 +421,10 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
                           : 'Add a row to start recording amounts.',
                       actionLabel: state.isFilteredOrSorted
                           ? 'Clear filters'
-                          : (widget.space.isLocked ? null : 'Add row'),
+                          : (_isReadOnly ? null : 'Add row'),
                       onAction: state.isFilteredOrSorted
                           ? _clearFilters
-                          : (widget.space.isLocked
+                          : (_isReadOnly
                               ? null
                               : () => unawaited(_openAddRow())),
                     )
@@ -426,13 +438,13 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
                       sortColumnId: state.sortColumnId,
                       sortAscending: state.sortAscending,
                       trimZeroDecimals: widget.trimZeroDecimals,
-                      onAddColumn: widget.space.isLocked
+                      onAddColumn: _isReadOnly
                           ? null
                           : () => unawaited(_openAddColumn()),
-                      onEditColumn: widget.space.isLocked
+                      onEditColumn: _isReadOnly
                           ? null
                           : (column) => unawaited(_openEditColumn(column)),
-                      onEditRow: widget.space.isLocked
+                      onEditRow: _isReadOnly
                           ? null
                           : (row) => unawaited(_openEditRow(row)),
                       shrinkWrap: true,
@@ -444,8 +456,9 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 }
 
 class _SheetToolbar extends StatelessWidget {

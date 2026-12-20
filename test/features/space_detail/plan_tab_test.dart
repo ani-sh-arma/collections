@@ -633,5 +633,41 @@ void main() {
         await disposeWidgetTree(tester);
       },
     );
+
+    testWidgets(
+      'personal space hides Fund from pool and shows No estimate for zero items',
+      (tester) async {
+        final personalSpace = planSpace.copyWith(kind: SpaceKind.personal);
+        await seedPlanItem(
+          id: 'p_zero',
+          title: 'Airport taxi',
+          estimatedMinor: 0,
+          status: PlanItemStatus.planned,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            PlanTab(
+              space: personalSpace,
+              categoriesById: categoriesById,
+              peopleById: {self.id: self, friend.id: friend},
+              members: [self, friend],
+              planRepo: planRepo,
+              onRecordExpense: (_, {required fromPool}) async => true,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Airport taxi'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Record expense'), findsOneWidget);
+        expect(find.text('Fund from pool'), findsNothing);
+        expect(find.text('No estimate'), findsOneWidget);
+        expect(find.text('₹0 under'), findsNothing);
+
+        await disposeWidgetTree(tester);
+      },
+    );
   });
 }

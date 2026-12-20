@@ -61,6 +61,11 @@ class _PlanTabState extends State<PlanTab> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.space.id != widget.space.id ||
         oldWidget.planRepo != widget.planRepo) {
+      if (oldWidget.space.id != widget.space.id) {
+        _searchController.clear();
+        _query = '';
+        _statusFilter = null;
+      }
       _dismissedIds.clear();
       _loading = true;
       _error = null;
@@ -149,9 +154,15 @@ class _PlanTabState extends State<PlanTab> {
     );
   }
 
-  Future<void> _openItemSheet({PlanItem? existing}) async {
-    if (widget.space.isLocked) {
-      _showSnackBar('Unlock this space to edit plan items.');
+  bool get _isReadOnly => widget.space.isLocked || widget.space.isArchived;
+
+  Future<void> _openItemSheet({PlanItemWithActual? existingEntry}) async {
+    if (_isReadOnly) {
+      _showSnackBar(
+        widget.space.isArchived
+            ? 'This space is archived (read-only).'
+            : 'Unlock this space to edit plan items.',
+      );
       return;
     }
     var nextPosition = 0;
@@ -164,12 +175,27 @@ class _PlanTabState extends State<PlanTab> {
     await showPlanItemSheet(
       context,
       space: widget.space,
-      existing: existing,
+      existing: existingEntry?.item,
+      actualMinor: existingEntry?.actualMinor ?? 0,
       categories: widget.categoriesById.values.toList(growable: false),
       members: widget.members,
+      peopleById: widget.peopleById,
       planRepo: widget.planRepo,
       nextPosition: nextPosition,
       trimZeroDecimals: widget.trimZeroDecimals,
+      onDeleted: (deleted) {
+        if (!mounted) return;
+        setState(() => _dismissedIds.add(deleted.id));
+        _showSnackBar(
+          'Plan item deleted',
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () {
+              unawaited(_restoreItem(deleted.id));
+            },
+          ),
+        );
+      },
     );
   }
 
@@ -291,7 +317,7 @@ class _PlanTabState extends State<PlanTab> {
     required bool fromPool,
   }) async {
     final callback = widget.onRecordExpense;
-    if (callback == null || widget.space.isLocked) return;
+    if (callback == null || _isReadOnly) return;
 
     final saved = await callback(item, fromPool: fromPool);
     if (!mounted) return;
@@ -344,7 +370,7 @@ class _PlanTabState extends State<PlanTab> {
     final active = _activeItems();
     final visible = _visibleItems(active);
     final showSearch = active.isNotEmpty || _query.isNotEmpty;
-    final canReorder = !widget.space.isLocked &&
+    final canReorder = !_isReadOnly &&
         _statusFilter == null &&
         _query.trim().isEmpty &&
         visible.length > 1;
@@ -416,11 +442,11 @@ class _PlanTabState extends State<PlanTab> {
             child: EmptyStateView(
               icon: Icons.event_note_outlined,
               title: 'No plan items yet',
-              message: widget.space.isLocked
+              message: _isReadOnly
                   ? 'This space has no plan items.'
                   : 'Add planned items to estimate costs and track actual spend.',
-              actionLabel: widget.space.isLocked ? null : 'Add plan item',
-              onAction: widget.space.isLocked ? null : () => _openItemSheet(),
+              actionLabel: _isReadOnly ? null : 'Add plan item',
+              onAction: _isReadOnly ? null : () => _openItemSheet(),
             ),
           ),
         ],
@@ -461,18 +487,19 @@ class _PlanTabState extends State<PlanTab> {
         category: category,
         owner: owner,
         trimZeroDecimals: widget.trimZeroDecimals,
-        isLocked: widget.space.isLocked,
+        isLocked: _isReadOnly,
+        showFundFromPool: widget.space.kind != SpaceKind.personal,
         canReorder: canReorder,
         reorderIndex: index,
-        onTap: () => _openItemSheet(existing: item),
-        onRecordExpense: (!widget.space.isLocked &&
+        onTap: () => _openItemSheet(existingEntry: entry),
+        onRecordExpense: (!_isReadOnly &&
                 item.status != PlanItemStatus.cancelled &&
                 widget.onRecordExpense != null)
             ? (fromPool) => _handleRecordExpense(item, fromPool: fromPool)
             : null,
       );
 
-      final content = widget.space.isLocked
+      final content = _isReadOnly
           ? card
           : Dismissible(
               key: ValueKey('plan_dismiss_${item.id}'),
@@ -524,26 +551,27 @@ class _PlanTabState extends State<PlanTab> {
         onReorderItem: (oldIndex, newIndex) =>
             _handleReorder(visible, oldIndex, newIndex),
         proxyDecorator: (child, index, animation) {
-          if (AppMotion.isReduced(context)) {
+          final palette = context.palette;
+          Widget buildProxy(double elevation) {
             return Material(
-              color: Colors.transparent,
-              elevation: 6,
+              color: palette.surface,
+              elevation: elevation,
+              shadowColor: Colors.black.withValues(alpha: 0.18),
               borderRadius: AppRadii.mdBorder,
+              clipBehavior: Clip.antiAlias,
               child: child,
             );
           }
+
+          if (AppMotion.isReduced(context)) {
+            return buildProxy(6);
+          }
           return AnimatedBuilder(
             animation: animation,
-            builder: (context, innerChild) {
+            builder: (context, _) {
               final t = AppMotion.easeOut.transform(animation.value);
-              return Material(
-                color: Colors.transparent,
-                elevation: 6 * t,
-                borderRadius: AppRadii.mdBorder,
-                child: innerChild,
-              );
+              return buildProxy(6 * t);
             },
-            child: child,
           );
         },
         itemBuilder: (context, index) => buildRow(index),
@@ -819,6 +847,7 @@ class _PlanItemCard extends StatelessWidget {
   final Person? owner;
   final bool trimZeroDecimals;
   final bool isLocked;
+  final bool showFundFromPool;
   final bool canReorder;
   final int reorderIndex;
   final VoidCallback onTap;
@@ -831,6 +860,7 @@ class _PlanItemCard extends StatelessWidget {
     required this.owner,
     required this.trimZeroDecimals,
     required this.isLocked,
+    this.showFundFromPool = true,
     required this.canReorder,
     required this.reorderIndex,
     required this.onTap,
@@ -844,12 +874,16 @@ class _PlanItemCard extends StatelessWidget {
     final item = entry.item;
     final isCancelled = item.status == PlanItemStatus.cancelled;
     final varianceMinor = entry.varianceMinor;
+    final hasNoEstimateAndSpend =
+        item.estimatedMinor == 0 && entry.actualMinor == 0;
     final isUnderOrEven = varianceMinor >= 0;
-    final varianceLabel = varianceMinor == 0 && entry.actualMinor > 0
-        ? 'On budget'
-        : isUnderOrEven
-        ? '${Money(varianceMinor, currencyCode).format(trimZeroDecimals: trimZeroDecimals)} under'
-        : '${Money(-varianceMinor, currencyCode).format(trimZeroDecimals: trimZeroDecimals)} over';
+    final varianceLabel = hasNoEstimateAndSpend
+        ? 'No estimate'
+        : varianceMinor == 0 && entry.actualMinor > 0
+            ? 'On budget'
+            : isUnderOrEven
+                ? '${Money(varianceMinor, currencyCode).format(trimZeroDecimals: trimZeroDecimals)} under'
+                : '${Money(-varianceMinor, currencyCode).format(trimZeroDecimals: trimZeroDecimals)} over';
 
     return TactilePressable(
       onTap: onTap,
@@ -1014,9 +1048,11 @@ class _PlanItemCard extends StatelessWidget {
                         Text(
                           varianceLabel,
                           style: AppTypography.amountSmall(palette).copyWith(
-                            color: isUnderOrEven
-                                ? palette.inflow
-                                : palette.outflow,
+                            color: hasNoEstimateAndSpend
+                                ? palette.inkMuted
+                                : isUnderOrEven
+                                    ? palette.inflow
+                                    : palette.outflow,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -1047,18 +1083,19 @@ class _PlanItemCard extends StatelessWidget {
                       icon: const Icon(Icons.receipt_long_rounded, size: 16),
                       label: const Text('Record expense'),
                     ),
-                    TextButton.icon(
-                      onPressed: () => onRecordExpense!(true),
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.sm,
-                          vertical: AppSpacing.xs,
+                    if (showFundFromPool)
+                      TextButton.icon(
+                        onPressed: () => onRecordExpense!(true),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.sm,
+                            vertical: AppSpacing.xs,
+                          ),
                         ),
+                        icon: const Icon(Icons.savings_outlined, size: 16),
+                        label: const Text('Fund from pool'),
                       ),
-                      icon: const Icon(Icons.savings_outlined, size: 16),
-                      label: const Text('Fund from pool'),
-                    ),
                   ],
                 ),
               ),

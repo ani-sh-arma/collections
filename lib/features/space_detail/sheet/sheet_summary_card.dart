@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:collections/core/domain/money.dart';
 import 'package:collections/core/models/enums.dart';
 import 'package:collections/core/models/sheet_models.dart';
@@ -264,12 +266,16 @@ class _PaymentProgressSection extends StatelessWidget {
               ),
             ),
             const SizedBox(width: AppSpacing.sm),
-            Text(
-              '$percent%',
-              style: AppTypography.amountSmall(palette).copyWith(
-                color: paidCount == totalRowCount
-                    ? palette.inflow
-                    : palette.inkSecondary,
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Text(
+                '$percent%',
+                style: AppTypography.amountSmall(palette).copyWith(
+                  color: paidCount == totalRowCount
+                      ? palette.inflow
+                      : palette.inkSecondary,
+                ),
               ),
             ),
           ],
@@ -323,8 +329,9 @@ class _TargetProgressLine extends StatelessWidget {
     final targetFormatted = Money(targetMinor, currencyCode).format(
       trimZeroDecimals: trimZeroDecimals,
     );
-    final percent =
-        targetMinor <= 0 ? 0 : ((collectedMinor / targetMinor) * 100).round();
+    final percent = targetMinor <= 0
+        ? 0
+        : math.max(0, ((collectedMinor / targetMinor) * 100).round());
     final reached = remainingMinor <= 0;
     final statusText = reached
         ? 'Target reached'
@@ -344,15 +351,18 @@ class _TargetProgressLine extends StatelessWidget {
         ),
         const SizedBox(width: AppSpacing.sm),
         Flexible(
-          child: Text(
-            statusText,
-            textAlign: TextAlign.end,
-            style: AppTypography.amountSmall(palette).copyWith(
-              color: reached ? palette.inflow : palette.inkPrimary,
-              fontWeight: FontWeight.w600,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Text(
+              statusText,
+              textAlign: TextAlign.end,
+              style: AppTypography.amountSmall(palette).copyWith(
+                color: reached ? palette.inflow : palette.inkPrimary,
+                fontWeight: FontWeight.w600,
+              ),
+              maxLines: 1,
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
           ),
         ),
       ],

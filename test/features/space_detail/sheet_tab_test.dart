@@ -506,4 +506,160 @@ void main() {
       await disposeTree(tester);
     },
   );
+
+  testWidgets(
+    'blur after typing a valid amount does not revert text to stale value',
+    (tester) async {
+      await tester.pumpWidget(buildHarness());
+      await pumpUntil(
+        tester,
+        () => find.byType(SheetTable).evaluate().isNotEmpty,
+      );
+
+      final data = await tester.runAsync(loadSheetData);
+      final amountCol = data!.columns.firstWhere((c) => c.key == 'amount');
+      final roomCol = data.columns.firstWhere((c) => c.key == 'room');
+      final row1 = data.rows.first;
+
+      final amountFinder = find.byKey(
+        ValueKey('sheet_cell_${row1.id}_${amountCol.id}'),
+      );
+      final roomFinder = find.byKey(
+        ValueKey('sheet_cell_${row1.id}_${roomCol.id}'),
+      );
+
+      await tester.tap(amountFinder);
+      await tester.pump();
+      await tester.enterText(amountFinder, '450');
+      await tester.pump();
+
+      // Blur immediately to another cell before the stream emits back.
+      await tester.tap(roomFinder);
+      await tester.pump();
+
+      final amountField = tester.widget<TextField>(amountFinder);
+      expect(amountField.controller?.text, '450');
+
+      await pumpUntil(
+        tester,
+        () => summaryAmountCount(tester, '₹450') >= 1,
+      );
+      expect(tester.widget<TextField>(amountFinder).controller?.text, '450');
+
+      await disposeTree(tester);
+    },
+  );
+
+  testWidgets(
+    'out-of-range date cell clamps initialDate cleanly when opening date picker',
+    (tester) async {
+      final dateCol = await tester.runAsync(
+        () => sheetRepo.addColumn(
+          SheetColumn(
+            id: 'col_old_date',
+            spaceId: collectionSpace.id,
+            key: 'old_date',
+            label: 'Old date',
+            type: SheetColumnType.date,
+            position: 4,
+            sync: SyncMetadata.initial(nowMs: nowMs),
+          ),
+        ),
+      );
+      final data = await tester.runAsync(loadSheetData);
+      final row1 = data!.rows.first;
+      await tester.runAsync(
+        () => sheetRepo.upsertCell(
+          rowId: row1.id,
+          columnId: dateCol!.id,
+          valueText: '1995-05-10',
+        ),
+      );
+
+      await tester.pumpWidget(buildHarness());
+      await pumpUntil(
+        tester,
+        () => find
+            .byKey(ValueKey('sheet_date_${row1.id}_${dateCol!.id}'))
+            .evaluate()
+            .isNotEmpty,
+      );
+
+      final dateCellFinder = find.byKey(
+        ValueKey('sheet_date_${row1.id}_${dateCol!.id}'),
+      );
+      await tester.ensureVisible(dateCellFinder);
+      await tester.tap(dateCellFinder);
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(DatePickerDialog), findsOneWidget);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await disposeTree(tester);
+    },
+  );
+
+  testWidgets(
+    'invalid currency cell reverts on Done submit and valid expression formats after debounce blur',
+    (tester) async {
+      final data = await tester.runAsync(loadSheetData);
+      final row1 = data!.rows.first;
+      final amountCol = data.columns.firstWhere(
+        (c) => c.type == SheetColumnType.currency,
+      );
+      await tester.runAsync(
+        () => sheetRepo.upsertCell(
+          rowId: row1.id,
+          columnId: amountCol.id,
+          valueMinor: 25000, // 250
+        ),
+      );
+
+      await tester.pumpWidget(buildHarness());
+      final cellFinder = find.byKey(
+        ValueKey('sheet_cell_${row1.id}_${amountCol.id}'),
+      );
+      await pumpUntil(tester, () => cellFinder.evaluate().isNotEmpty);
+
+      // 1) Invalid input followed by keyboard submit (Next/Done) reverts.
+      await tester.ensureVisible(cellFinder);
+      await tester.tap(cellFinder);
+      await tester.pump();
+      await tester.enterText(cellFinder, 'abc');
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<TextField>(cellFinder).controller?.text,
+        '250',
+      );
+
+      // 2) Valid expression evaluated after >250ms debounce formats on blur.
+      await tester.tap(cellFinder);
+      await tester.pump();
+      await tester.enterText(cellFinder, '50 + 50');
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 80)),
+      );
+      await tester.pump();
+
+      // Unfocus triggers _flushAndSyncOnBlur with _hasDeferredServerSync = true.
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<TextField>(cellFinder).controller?.text,
+        '100',
+      );
+
+      await disposeTree(tester);
+    },
+  );
 }

@@ -196,6 +196,13 @@ class _InsightsTabState extends State<InsightsTab> {
         ? _selectedBarMonthKey
         : _monthKey;
 
+    final hasAnyTrendSpend = trendMonths.any((m) => m.amountMinor > 0);
+    final hasMonthBreakdown = totalMonthMinor > 0 && slices.isNotEmpty;
+    final sliceTotalMinor = slices.fold<int>(
+      0,
+      (sum, slice) => sum + slice.amountMinor,
+    );
+
     return CustomScrollView(
       slivers: [
         SliverPadding(
@@ -213,7 +220,7 @@ class _InsightsTabState extends State<InsightsTab> {
             ),
           ),
         ),
-        if (totalMonthMinor <= 0 || slices.isEmpty)
+        if (!hasMonthBreakdown && !hasAnyTrendSpend)
           SliverFillRemaining(
             hasScrollBody: false,
             child: EmptyStateView(
@@ -233,15 +240,18 @@ class _InsightsTabState extends State<InsightsTab> {
             ),
             sliver: SliverList(
               delegate: SliverChildListDelegate([
-                _CategoryBreakdownCard(
-                  monthKey: _monthKey,
-                  slices: slices,
-                  selectedSlice: selectedSlice,
-                  totalMinor: totalMonthMinor,
-                  currencyCode: widget.space.currencyCode,
-                  trimZeroDecimals: widget.trimZeroDecimals,
-                  onToggleSlice: _toggleCategory,
-                ),
+                if (hasMonthBreakdown)
+                  _CategoryBreakdownCard(
+                    monthKey: _monthKey,
+                    slices: slices,
+                    selectedSlice: selectedSlice,
+                    totalMinor: sliceTotalMinor,
+                    currencyCode: widget.space.currencyCode,
+                    trimZeroDecimals: widget.trimZeroDecimals,
+                    onToggleSlice: _toggleCategory,
+                  )
+                else
+                  _EmptyMonthBreakdownCard(monthKey: _monthKey),
                 const SizedBox(height: AppSpacing.lg),
                 _SpendingTrendCard(
                   monthKey: _monthKey,
@@ -306,6 +316,67 @@ class _InsightsMonthSwitcher extends StatelessWidget {
             color: palette.inkSecondary,
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _EmptyMonthBreakdownCard extends StatelessWidget {
+  final String monthKey;
+
+  const _EmptyMonthBreakdownCard({required this.monthKey});
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: AppRadii.lgBorder,
+        border: Border.all(color: palette.hairline, width: 1),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: palette.surfaceRaised,
+                borderRadius: AppRadii.mdBorder,
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.pie_chart_outline_rounded,
+                size: 20,
+                color: palette.inkMuted,
+              ),
+            ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'No expenses this month',
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Expenses recorded in ${formatMonthKey(monthKey)} will appear here.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: palette.inkSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -386,9 +457,12 @@ class _CategoryBreakdownCard extends StatelessWidget {
             ),
             const SizedBox(height: AppSpacing.lg),
             Center(
-              child: GestureDetector(
-                onTapDown: _handleDonutTap,
-                child: SizedBox(
+              child: Semantics(
+                label:
+                    'Category breakdown chart for ${formatMonthKey(monthKey)}, $activeLabel: ${Money(activeAmount, currencyCode).format(trimZeroDecimals: trimZeroDecimals)}',
+                child: GestureDetector(
+                  onTapDown: _handleDonutTap,
+                  child: SizedBox(
                   width: _donutSize,
                   height: _donutSize,
                   child: Stack(
@@ -456,6 +530,7 @@ class _CategoryBreakdownCard extends StatelessWidget {
                   ),
                 ),
               ),
+            ),
             ),
             const SizedBox(height: AppSpacing.lg),
             for (var i = 0; i < slices.length; i++) ...[
@@ -639,39 +714,44 @@ class _SpendingTrendCard extends StatelessWidget {
             LayoutBuilder(
               builder: (context, constraints) {
                 final chartWidth = constraints.maxWidth;
-                return GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTapDown: (details) {
-                    if (chartWidth <= 0 || data.isEmpty) return;
-                    final index =
-                        ((details.localPosition.dx / chartWidth) * data.length)
-                            .floor()
-                            .clamp(0, data.length - 1);
-                    onSelectMonth(data[index].monthKey);
-                  },
-                  child: TweenAnimationBuilder<double>(
-                    key: ValueKey('bars_$monthKey'),
-                    tween: Tween<double>(begin: 0, end: 1),
-                    duration: AppMotion.effective(
-                      context,
-                      AppMotion.emphasized,
-                    ),
-                    curve: AppMotion.easeOut,
-                    builder: (context, progress, _) {
-                      return CustomPaint(
-                        size: Size(chartWidth, 148),
-                        painter: _TrendBarChartPainter(
-                          data: data,
-                          maxMinor: maxMinor,
-                          selectedMonthKey: selectedDatum.monthKey,
-                          heightProgress: progress,
-                          activeColor: palette.accent,
-                          inactiveColor: palette.accent.withValues(alpha: 0.28),
-                          emptyColor: palette.hairline,
-                          gridColor: palette.hairline,
-                        ),
-                      );
+                return Semantics(
+                  label: 'Six-month spending trend bar chart. Selected $readout',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapDown: (details) {
+                      if (chartWidth <= 0 || data.isEmpty) return;
+                      final index =
+                          ((details.localPosition.dx / chartWidth) *
+                                  data.length)
+                              .floor()
+                              .clamp(0, data.length - 1);
+                      onSelectMonth(data[index].monthKey);
                     },
+                    child: TweenAnimationBuilder<double>(
+                      key: ValueKey('bars_$monthKey'),
+                      tween: Tween<double>(begin: 0, end: 1),
+                      duration: AppMotion.effective(
+                        context,
+                        AppMotion.emphasized,
+                      ),
+                      curve: AppMotion.easeOut,
+                      builder: (context, progress, _) {
+                        return CustomPaint(
+                          size: Size(chartWidth, 148),
+                          painter: _TrendBarChartPainter(
+                            data: data,
+                            maxMinor: maxMinor,
+                            selectedMonthKey: selectedDatum.monthKey,
+                            heightProgress: progress,
+                            activeColor: palette.accent,
+                            inactiveColor:
+                                palette.accent.withValues(alpha: 0.28),
+                            emptyColor: palette.hairline,
+                            gridColor: palette.hairline,
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 );
               },
@@ -685,7 +765,7 @@ class _SpendingTrendCard extends StatelessWidget {
                       onTap: () => onSelectMonth(datum.monthKey),
                       borderRadius: AppRadii.smBorder,
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        padding: const EdgeInsets.symmetric(vertical: 10),
                         child: Text(
                           formatShortMonth(datum.monthKey),
                           textAlign: TextAlign.center,
@@ -748,7 +828,6 @@ class _DonutChartPainter extends CustomPainter {
     const startOffset = -math.pi / 2;
     const totalFullSweep = math.pi * 2;
     final maxSweep = totalFullSweep * sweepProgress.clamp(0.0, 1.0);
-    final gap = slices.length > 1 ? 0.03 : 0.0;
 
     var cursor = 0.0;
     for (final slice in slices) {
@@ -756,6 +835,7 @@ class _DonutChartPainter extends CustomPainter {
       final fullSliceSweep = (slice.amountMinor / totalMinor) * totalFullSweep;
       final remaining = maxSweep - cursor;
       final visibleSweep = math.min(fullSliceSweep, remaining);
+      final gap = slices.length > 1 ? math.min(0.03, visibleSweep * 0.4) : 0.0;
       final drawSweep = math.max(0.0, visibleSweep - gap);
 
       if (drawSweep > 0.005) {

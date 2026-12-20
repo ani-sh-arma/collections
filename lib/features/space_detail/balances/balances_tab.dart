@@ -22,6 +22,7 @@ class BalancesTab extends StatefulWidget {
   final SettlementRepository settlementRepo;
   final TransactionRepository transactionRepo;
   final String selfPersonId;
+  final int sheetCollectedMinor;
   final bool trimZeroDecimals;
   final Future<void> Function(TransactionType type)? onAddPoolTransaction;
 
@@ -32,6 +33,7 @@ class BalancesTab extends StatefulWidget {
     required this.settlementRepo,
     required this.transactionRepo,
     this.selfPersonId = seed.selfPersonId,
+    this.sheetCollectedMinor = 0,
     this.trimZeroDecimals = true,
     this.onAddPoolTransaction,
   });
@@ -61,12 +63,21 @@ class _BalancesTabState extends State<BalancesTab> {
   bool _loadedTransactions = false;
   final Map<String, Object?> _streamErrors = <String, Object?>{};
 
-  Object? get _error {
-    for (final err in _streamErrors.values) {
-      if (err != null) return err;
+  Object? get _fatalError {
+    for (final entry in _streamErrors.entries) {
+      if (entry.key == 'simplified') continue;
+      if (entry.value != null) return entry.value;
     }
     return null;
   }
+
+  Object? get _simplifiedError => _streamErrors['simplified'];
+
+  int get _effectivePoolCollectedMinor =>
+      _poolCollectedMinor +
+      (widget.space.enabledModules.contains(SpaceModule.sheet)
+          ? widget.sheetCollectedMinor
+          : 0);
 
   bool _simplified = true;
   final Set<String> _confirmedTransferKeys = <String>{};
@@ -211,6 +222,9 @@ class _BalancesTabState extends State<BalancesTab> {
     if (!mounted) return;
     setState(() {
       _streamErrors[streamKey] = error;
+      if (streamKey == 'simplified') {
+        _loadedSimplified = true;
+      }
     });
   }
 
@@ -254,7 +268,7 @@ class _BalancesTabState extends State<BalancesTab> {
       peopleById: widget.peopleById,
       simplified: _simplified,
       selfPersonId: widget.selfPersonId,
-      poolCollectedMinor: _poolCollectedMinor,
+      poolCollectedMinor: _effectivePoolCollectedMinor,
       poolSpentMinor: _poolSpentMinor,
       trimZeroDecimals: widget.trimZeroDecimals,
     );
@@ -263,9 +277,15 @@ class _BalancesTabState extends State<BalancesTab> {
     _showSnackBar('Summary copied');
   }
 
+  bool get _isReadOnly => widget.space.isLocked || widget.space.isArchived;
+
   Future<void> _openSettleSheet(DebtTransfer transfer) async {
-    if (widget.space.isLocked) {
-      _showSnackBar('Unlock this space to record settlements.');
+    if (_isReadOnly) {
+      _showSnackBar(
+        widget.space.isArchived
+            ? 'This space is archived (read-only).'
+            : 'Unlock this space to record settlements.',
+      );
       return;
     }
 
@@ -282,17 +302,19 @@ class _BalancesTabState extends State<BalancesTab> {
     if (saved == null || !mounted) return;
 
     unawaited(AppHaptics.medium());
-    final key = _transferKey(transfer);
-    final confirmDuration =
-        AppMotion.effective(context, const Duration(milliseconds: 350));
-    if (confirmDuration > Duration.zero) {
-      _confirmTimers[key]?.cancel();
-      setState(() => _confirmedTransferKeys.add(key));
-      _confirmTimers[key] = Timer(confirmDuration, () {
-        _confirmTimers.remove(key);
-        if (!mounted) return;
-        setState(() => _confirmedTransferKeys.remove(key));
-      });
+    if (saved.amountMinor >= transfer.amountMinor) {
+      final key = _transferKey(transfer);
+      final confirmDuration =
+          AppMotion.effective(context, const Duration(milliseconds: 350));
+      if (confirmDuration > Duration.zero) {
+        _confirmTimers[key]?.cancel();
+        setState(() => _confirmedTransferKeys.add(key));
+        _confirmTimers[key] = Timer(confirmDuration, () {
+          _confirmTimers.remove(key);
+          if (!mounted) return;
+          setState(() => _confirmedTransferKeys.remove(key));
+        });
+      }
     }
 
     _showSnackBar(
@@ -361,7 +383,7 @@ class _BalancesTabState extends State<BalancesTab> {
     final palette = context.palette;
     final theme = Theme.of(context);
 
-    if (_error != null) {
+    if (_fatalError != null) {
       return ErrorRecoveryView(
         title: 'Could not load balances',
         message: 'Try again in a moment.',
@@ -388,13 +410,17 @@ class _BalancesTabState extends State<BalancesTab> {
       );
     }
 
-    final hasPool = _poolCollectedMinor > 0 || _poolSpentMinor > 0;
-    final activeTransfers =
-        _simplified ? _simplifiedTransfers : _directTransfers;
+    final effectivePoolCollectedMinor = _effectivePoolCollectedMinor;
+    final hasPool = effectivePoolCollectedMinor > 0 || _poolSpentMinor > 0;
+    final showSimplifiedError = _simplified && _simplifiedError != null;
+    final activeTransfers = showSimplifiedError
+        ? const <DebtTransfer>[]
+        : (_simplified ? _simplifiedTransfers : _directTransfers);
     final visibleSettlements = _settlements
         .where((s) => !_dismissedSettlementIds.contains(s.id))
         .toList(growable: false);
     final isCompletelyEmpty = !hasPool &&
+        !showSimplifiedError &&
         activeTransfers.isEmpty &&
         _balances.isEmpty &&
         visibleSettlements.isEmpty;
@@ -412,10 +438,10 @@ class _BalancesTabState extends State<BalancesTab> {
             sliver: SliverToBoxAdapter(
               child: _PoolFundCard(
                 currencyCode: widget.space.currencyCode,
-                collectedMinor: _poolCollectedMinor,
+                collectedMinor: effectivePoolCollectedMinor,
                 spentMinor: _poolSpentMinor,
                 trimZeroDecimals: widget.trimZeroDecimals,
-                showActions: !widget.space.isLocked &&
+                showActions: !_isReadOnly &&
                     widget.onAddPoolTransaction != null,
                 onAddToPool: widget.onAddPoolTransaction == null
                     ? null
@@ -495,9 +521,16 @@ class _BalancesTabState extends State<BalancesTab> {
                 duration: AppMotion.effective(context, AppMotion.standard),
                 switchInCurve: AppMotion.easeOut,
                 switchOutCurve: AppMotion.easeOut,
-                child: activeTransfers.isEmpty
-                    ? _AllSettledCard(key: const ValueKey('all_settled'))
-                    : _SurfaceCard(
+                child: showSimplifiedError
+                    ? _SimplifiedErrorCard(
+                        key: const ValueKey('simplified_error'),
+                        onSwitchToDirect: () {
+                          setState(() => _simplified = false);
+                        },
+                      )
+                    : activeTransfers.isEmpty
+                        ? _AllSettledCard(key: const ValueKey('all_settled'))
+                        : _SurfaceCard(
                         key: ValueKey('transfers_${_simplified ? 's' : 'd'}'),
                         children: [
                           for (var i = 0; i < activeTransfers.length; i++) ...[
@@ -512,7 +545,7 @@ class _BalancesTabState extends State<BalancesTab> {
                               currencyCode: widget.space.currencyCode,
                               selfPersonId: widget.selfPersonId,
                               trimZeroDecimals: widget.trimZeroDecimals,
-                              isLocked: widget.space.isLocked,
+                              isLocked: _isReadOnly,
                               isConfirmed: _confirmedTransferKeys.contains(
                                 _transferKey(activeTransfers[i]),
                               ),
@@ -598,7 +631,7 @@ class _BalancesTabState extends State<BalancesTab> {
       trimZeroDecimals: widget.trimZeroDecimals,
     );
 
-    if (widget.space.isLocked) {
+    if (_isReadOnly) {
       return row;
     }
 
@@ -795,6 +828,71 @@ class _PoolMetric extends StatelessWidget {
   }
 }
 
+class _SimplifiedErrorCard extends StatelessWidget {
+  final VoidCallback onSwitchToDirect;
+
+  const _SimplifiedErrorCard({super.key, required this.onSwitchToDirect});
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: palette.outflowSubtle,
+        borderRadius: AppRadii.mdBorder,
+        border: Border.all(
+          color: palette.outflow.withValues(alpha: 0.35),
+          width: 1,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.lg),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 18,
+                  color: palette.outflow,
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Text(
+                    'Could not simplify transfers',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: palette.inkPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              'The ledger appears unbalanced. Switch to Direct transfers to view individual balances.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: palette.inkSecondary,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            OutlinedButton(
+              onPressed: onSwitchToDirect,
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('Switch to Direct'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _AllSettledCard extends StatelessWidget {
   const _AllSettledCard({super.key});
 
@@ -979,9 +1077,10 @@ class _TransferRow extends StatelessWidget {
                         onTap: onMarkSettled,
                         borderRadius: AppRadii.pillBorder,
                         child: Container(
+                          constraints: const BoxConstraints(minHeight: 36),
                           padding: const EdgeInsets.symmetric(
                             horizontal: AppSpacing.md,
-                            vertical: AppSpacing.xs + 2,
+                            vertical: AppSpacing.sm,
                           ),
                           decoration: BoxDecoration(
                             color: palette.accentSubtle,
@@ -991,12 +1090,17 @@ class _TransferRow extends StatelessWidget {
                               width: 1,
                             ),
                           ),
-                          child: Text(
-                            'Mark settled',
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              color: palette.accent,
-                              fontWeight: FontWeight.w600,
-                            ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Mark settled',
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: palette.accent,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
