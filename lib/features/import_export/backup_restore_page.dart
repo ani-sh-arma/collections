@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:collections/core/di/service_locator.dart';
 import 'package:collections/core/domain/exceptions.dart';
@@ -8,6 +9,16 @@ import 'package:collections/core/utils/share_file_utils.dart';
 import 'package:collections/design/design.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+
+const JsonEncoder _prettyJsonEncoder = JsonEncoder.withIndent('  ');
+
+Future<String> _encodePrettyJsonAsync(Map<String, Object?> json) {
+  return Isolate.run(() => _prettyJsonEncoder.convert(json));
+}
+
+Future<ParsedBackup> _parseBackupAsync(String rawJson) {
+  return Isolate.run(() => parseBackupJson(rawJson));
+}
 
 typedef ShareExportFileCallback = Future<void> Function({
   required String content,
@@ -27,7 +38,7 @@ enum _ActiveOperation {
 }
 
 /// Full-screen page for creating local JSON backups, exporting/sharing full v2
-/// snapshots, importing v2 or legacy v1 backups, and managing local copies.
+/// snapshots, importing v2 backups, and managing local copies.
 class BackupRestorePage extends StatefulWidget {
   final BackupRepository? backupRepository;
   final Directory? localBackupsDirectory;
@@ -48,7 +59,6 @@ class BackupRestorePage extends StatefulWidget {
 
 class _BackupRestorePageState extends State<BackupRestorePage> {
   static const int _localBackupKeepCount = 15;
-  static const JsonEncoder _prettyJson = JsonEncoder.withIndent('  ');
 
   late BackupRepository _backupRepo;
   late Future<String?> Function() _pickBackupJson;
@@ -64,9 +74,10 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
   _ActiveOperation? _activeOp;
   String? _activeBackupPath;
   bool _awaitingSheet = false;
+  bool _confirmingDialog = false;
   int _loadGeneration = 0;
 
-  bool get _busy => _activeOp != null;
+  bool get _busy => _activeOp != null || _confirmingDialog;
 
   @override
   void initState() {
@@ -164,7 +175,9 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
     try {
       final snapshot = await _backupRepo.exportSnapshot();
       if (!mounted) return;
-      final json = _prettyJson.convert(snapshot.toJson());
+      final jsonMap = snapshot.toJson();
+      final json = await _encodePrettyJsonAsync(jsonMap);
+      if (!mounted) return;
       final info = await saveLocalBackup(
         json,
         directoryOverride: widget.localBackupsDirectory,
@@ -203,7 +216,9 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
     try {
       final snapshot = await _backupRepo.exportSnapshot();
       if (!mounted) return;
-      final json = _prettyJson.convert(snapshot.toJson());
+      final jsonMap = snapshot.toJson();
+      final json = await _encodePrettyJsonAsync(jsonMap);
+      if (!mounted) return;
       final fileName = generateBackupFileName(
         prefix: 'collections_backup',
         extension: 'json',
@@ -241,9 +256,14 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
       final rawJson = await _pickBackupJson();
       if (!mounted || rawJson == null) return;
 
-      final parsed = parseBackupJson(rawJson);
+      final parsed = await _parseBackupAsync(rawJson);
+      if (!mounted) return;
       final mode = await _showImportConfirmSheet(parsed);
       if (!mounted || mode == null) return;
+      if (mode == BackupImportMode.replaceAll) {
+        final confirmed = await _confirmReplaceAll();
+        if (!mounted || !confirmed) return;
+      }
 
       final summary = await _backupRepo.importSnapshot(
         parsed.snapshot,
@@ -277,12 +297,17 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
     try {
       final rawJson = await readTextFile(info.path);
       if (!mounted) return;
-      final parsed = parseBackupJson(rawJson);
+      final parsed = await _parseBackupAsync(rawJson);
+      if (!mounted) return;
       final mode = await _showImportConfirmSheet(
         parsed,
         sourceLabel: info.fileName,
       );
       if (!mounted || mode == null) return;
+      if (mode == BackupImportMode.replaceAll) {
+        final confirmed = await _confirmReplaceAll();
+        if (!mounted || !confirmed) return;
+      }
 
       final summary = await _backupRepo.importSnapshot(
         parsed.snapshot,
@@ -340,29 +365,78 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
     }
   }
 
-  Future<void> _deleteLocalBackup(LocalBackupFileInfo info) async {
-    if (_busy) return;
+  Future<bool> _confirmReplaceAll() async {
+    if (_confirmingDialog) return false;
     final palette = context.palette;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Delete local backup?'),
-        content: Text(
-          'Remove "${info.fileName}" from this device? This cannot be undone.',
+    setState(() {
+      _confirmingDialog = true;
+      _awaitingSheet = true;
+    });
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Replace all local data?'),
+          content: const Text(
+            'This will permanently erase all existing spaces, people, '
+            'transactions, settlements, plans, budgets, and sheets on this '
+            'device and replace them with this backup. This cannot be undone.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: TextButton.styleFrom(foregroundColor: palette.outflow),
+              child: const Text('Erase & replace'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
+      );
+      return confirmed == true;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _confirmingDialog = false;
+          _awaitingSheet = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _deleteLocalBackup(LocalBackupFileInfo info) async {
+    if (_busy || _confirmingDialog) return;
+    final palette = context.palette;
+    setState(() => _confirmingDialog = true);
+    final bool? confirmed;
+    try {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Delete local backup?'),
+          content: Text(
+            'Remove "${info.fileName}" from this device? This cannot be undone.',
           ),
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: TextButton.styleFrom(foregroundColor: palette.outflow),
-            child: const Text('Delete'),
-          ),
-        ],
-      ),
-    );
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: TextButton.styleFrom(foregroundColor: palette.outflow),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _confirmingDialog = false);
+      }
+    }
     if (confirmed != true || !mounted) return;
 
     setState(() {
@@ -371,7 +445,10 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
     });
 
     try {
-      await deleteLocalBackup(info.path);
+      await deleteLocalBackup(
+        info.path,
+        directoryOverride: widget.localBackupsDirectory,
+      );
       if (!mounted) return;
       await _loadLocalBackups(showSpinner: false);
       if (!mounted) return;
@@ -430,10 +507,12 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
   Widget build(BuildContext context) {
     final palette = context.palette;
 
-    return Scaffold(
-      backgroundColor: palette.canvas,
-      appBar: AppBar(title: const Text('Backup & restore')),
-      body: ListView(
+    return PopScope(
+      canPop: !_busy,
+      child: Scaffold(
+        backgroundColor: palette.canvas,
+        appBar: AppBar(title: const Text('Backup & restore')),
+        body: ListView(
         padding: const EdgeInsets.only(bottom: AppSpacing.xxxl),
         children: [
           const LedgerSectionHeader(
@@ -489,6 +568,7 @@ class _BackupRestorePageState extends State<BackupRestorePage> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -648,7 +728,7 @@ class _ImportSectionCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              'Import a Collections v2 backup or a legacy v1 backup JSON file.',
+              'Import a Collections v2 backup JSON file.',
               style: textTheme.bodyMedium?.copyWith(color: palette.inkSecondary),
             ),
             const SizedBox(height: AppSpacing.lg),
@@ -797,19 +877,45 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
     final snapshot = parsed.snapshot;
     final isReplace = _mode == BackupImportMode.replaceAll;
     final versionLabel = _versionLabel(parsed.sourceVersion);
-    final formatBadge =
-        parsed.wasLegacyV1
-            ? 'Legacy v1 backup ($versionLabel) — will be converted to v2'
-            : 'Collections backup ($versionLabel)';
+    final formatBadge = 'Collections backup ($versionLabel)';
 
     final counts = <({String label, int value})>[
-      (label: 'Spaces', value: snapshot.spaces.length),
-      (label: 'People', value: snapshot.people.length),
-      (label: 'Transactions', value: snapshot.transactions.length),
-      (label: 'Settlements', value: snapshot.settlements.length),
-      (label: 'Plan items', value: snapshot.planItems.length),
-      (label: 'Budgets', value: snapshot.budgets.length),
-      (label: 'Sheet rows', value: snapshot.sheetRows.length),
+      (
+        label: 'Spaces',
+        value: snapshot.spaces.where((e) => e.sync.deletedAt == null).length,
+      ),
+      (
+        label: 'People',
+        value: snapshot.people.where((e) => e.sync.deletedAt == null).length,
+      ),
+      (
+        label: 'Transactions',
+        value: snapshot.transactions
+            .where((e) => e.sync.deletedAt == null)
+            .length,
+      ),
+      (
+        label: 'Settlements',
+        value: snapshot.settlements
+            .where((e) => e.sync.deletedAt == null)
+            .length,
+      ),
+      (
+        label: 'Plan items',
+        value: snapshot.planItems
+            .where((e) => e.sync.deletedAt == null)
+            .length,
+      ),
+      (
+        label: 'Budgets',
+        value: snapshot.budgets.where((e) => e.sync.deletedAt == null).length,
+      ),
+      (
+        label: 'Sheet rows',
+        value: snapshot.sheetRows
+            .where((e) => e.sync.deletedAt == null)
+            .length,
+      ),
     ];
 
     return SingleChildScrollView(
@@ -836,9 +942,7 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
           const SizedBox(height: AppSpacing.md),
           DecoratedBox(
             decoration: BoxDecoration(
-              color: parsed.wasLegacyV1
-                  ? palette.plannedSubtle
-                  : palette.accentSubtle,
+              color: palette.accentSubtle,
               borderRadius: AppRadii.mdBorder,
             ),
             child: Padding(
@@ -849,22 +953,16 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
               child: Row(
                 children: [
                   Icon(
-                    parsed.wasLegacyV1
-                        ? Icons.upgrade_rounded
-                        : Icons.verified_outlined,
+                    Icons.verified_outlined,
                     size: 18,
-                    color: parsed.wasLegacyV1
-                        ? palette.planned
-                        : palette.accent,
+                    color: palette.accent,
                   ),
                   const SizedBox(width: AppSpacing.sm),
                   Expanded(
                     child: Text(
                       formatBadge,
                       style: textTheme.bodySmall?.copyWith(
-                        color: parsed.wasLegacyV1
-                            ? palette.planned
-                            : palette.accent,
+                        color: palette.accent,
                         fontWeight: FontWeight.w500,
                       ),
                     ),
@@ -956,7 +1054,7 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
                   style: isReplace
                       ? FilledButton.styleFrom(
                           backgroundColor: palette.outflow,
-                          foregroundColor: Colors.white,
+                          foregroundColor: palette.onOutflow,
                         )
                       : null,
                   child: FittedBox(

@@ -2,15 +2,19 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:collections/core/database/database.dart';
+import 'package:collections/core/database/drift_device_identity_provider.dart';
 import 'package:collections/core/database/seed.dart';
 import 'package:collections/core/domain/exceptions.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/backup_repository.dart';
+import 'package:collections/core/database/drift_sync_outbox_writer.dart';
 import 'package:collections/core/repositories/drift/drift_backup_repository.dart';
+import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/sync/device_identity_provider.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/core/utils/csv_exporter.dart';
 import 'package:collections/core/utils/share_file_utils.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -342,7 +346,6 @@ void main() {
 
         final jsonStr = jsonEncode(exported.toJson());
         final parsed = parseBackupJson(jsonStr);
-        expect(parsed.wasLegacyV1, isFalse);
         expect(parsed.sourceVersion, '2.0.0');
 
         // Import into a brand new in-memory DB using replaceAll.
@@ -626,194 +629,8 @@ void main() {
     );
   });
 
-  group('Legacy v1.0.0 compatibility', () {
-    test('parses and merges legacy v1 JSON cleanly', () async {
-      final legacyJson = jsonEncode({
-        'version': '1.0.0',
-        'exportedAt': fixedNow,
-        'events': [
-          {
-            'event': {
-              'id': 'ev_puja_2024',
-              'title': 'Durga Puja 2024',
-              'description': 'Annual chanda collection',
-              'date': fixedNow,
-              'locked': true,
-              'gradientColorA': '#065F46',
-              'gradientColorB': '#064E3B',
-              'createdAt': fixedNow,
-              'updatedAt': fixedNow + 1000,
-            },
-            'columns': [
-              {
-                'id': 'c_addcol',
-                'eventId': 'ev_puja_2024',
-                'key': 'addcol',
-                'label': '+',
-                'type': 'action',
-                'position': 4,
-                'fixed': true,
-              },
-              {
-                'id': 'c_serial',
-                'eventId': 'ev_puja_2024',
-                'key': 'serial',
-                'label': 'No.',
-                'type': 'serial',
-                'position': 0,
-                'fixed': true,
-              },
-              {
-                'id': 'c_room',
-                'eventId': 'ev_puja_2024',
-                'key': 'room',
-                'label': 'Flat',
-                'type': 'text',
-                'position': 1,
-                'fixed': true,
-              },
-              {
-                'id': 'c_amount',
-                'eventId': 'ev_puja_2024',
-                'key': 'amount',
-                'label': 'Amount',
-                'type': 'number',
-                'position': 2,
-                'fixed': true,
-              },
-              {
-                'id': 'c_online',
-                'eventId': 'ev_puja_2024',
-                'key': 'online',
-                'label': 'Online',
-                'type': 'boolean',
-                'position': 3,
-                'fixed': true,
-              },
-              {
-                'id': 'c_action',
-                'eventId': 'ev_puja_2024',
-                'key': 'action',
-                'label': 'Action',
-                'type': 'action',
-                'position': 5,
-                'fixed': false,
-              },
-            ],
-            'rows': [
-              {
-                'id': 'r_1',
-                'eventId': 'ev_puja_2024',
-                'position': 1,
-                'createdAt': fixedNow,
-                'updatedAt': fixedNow,
-              },
-              {
-                'id': 'r_2',
-                'eventId': 'ev_puja_2024',
-                'position': 2,
-                'createdAt': fixedNow,
-                'updatedAt': fixedNow,
-              },
-            ],
-            'cells': [
-              {
-                'id': 'cell_r1_room',
-                'rowId': 'r_1',
-                'columnId': 'c_room',
-                'valueText': 'A-101',
-              },
-              {
-                'id': 'cell_r1_amt_old',
-                'rowId': 'r_1',
-                'columnId': 'c_amount',
-                'valueNumber': 100.0,
-              },
-              {
-                'id': 'cell_r1_amt_new',
-                'rowId': 'r_1',
-                'columnId': 'c_amount',
-                'valueNumber': 250.5,
-              },
-              {
-                'id': 'cell_r1_online',
-                'rowId': 'r_1',
-                'columnId': 'c_online',
-                'valueBool': true,
-              },
-              {
-                'id': 'cell_r1_addcol',
-                'rowId': 'r_1',
-                'columnId': 'c_addcol',
-                'valueText': 'ignored',
-              },
-            ],
-          },
-        ],
-      });
-
-      final parsed = parseBackupJson(legacyJson);
-      expect(parsed.wasLegacyV1, isTrue);
-      expect(parsed.sourceVersion, '1.0.0');
-
-      final space = parsed.snapshot.spaces.single;
-      expect(space.id, 'ev_puja_2024');
-      expect(space.kind, SpaceKind.collection);
-      expect(space.enabledModules, {SpaceModule.sheet});
-      expect(space.isLocked, isTrue);
-      expect(space.colorKey, 'emerald');
-
-      final cols = parsed.snapshot.sheetColumns;
-      expect(cols.map((c) => c.key).toList(), [
-        'serial',
-        'room',
-        'amount',
-        'online',
-      ]);
-      expect(cols.map((c) => c.position).toList(), [0, 1, 2, 3]);
-      final amountCol = cols.firstWhere((c) => c.key == 'amount');
-      expect(amountCol.type, SheetColumnType.currency);
-      expect(amountCol.isSummed, isTrue);
-      final onlineCol = cols.firstWhere((c) => c.key == 'online');
-      expect(onlineCol.type, SheetColumnType.boolean);
-
-      final amountCell = parsed.snapshot.sheetCells.singleWhere(
-        (c) => c.rowId == 'r_1' && c.columnId == 'c_amount',
-      );
-      expect(amountCell.valueMinor, 25050);
-      expect(amountCell.valueNumber, isNull);
-      expect(
-        parsed.snapshot.sheetCells.any((c) => c.columnId == 'c_addcol'),
-        isFalse,
-      );
-
-      final r1 = parsed.snapshot.sheetRows.firstWhere((r) => r.id == 'r_1');
-      final r2 = parsed.snapshot.sheetRows.firstWhere((r) => r.id == 'r_2');
-      expect(r1.paymentStatus, RowPaymentStatus.paid);
-      expect(r2.paymentStatus, RowPaymentStatus.unpaid);
-
-      final summary = await repo.importSnapshot(
-        parsed.snapshot,
-        mode: BackupImportMode.merge,
-        sourceVersion: parsed.sourceVersion,
-      );
-      expect(summary.spacesCount, 1);
-      expect(summary.sheetRowsCount, 2);
-      expect(summary.sourceVersion, '1.0.0');
-
-      final exported = await repo.exportSnapshot();
-      expect(exported.spaces.any((s) => s.id == 'ev_puja_2024'), isTrue);
-      expect(
-        exported.spaceMembers.any(
-          (m) => m.spaceId == 'ev_puja_2024' && m.personId == selfPersonId,
-        ),
-        isTrue,
-      );
-    });
-  });
-
   group('parseBackupJson validation', () {
-    test('throws DomainValidationException on invalid or unknown inputs', () {
+    test('throws DomainValidationException on invalid, missing, legacy, or unsupported schemaVersion', () {
       expect(() => parseBackupJson(''), throwsA(isA<DomainValidationException>()));
       expect(
         () => parseBackupJson('{not json'),
@@ -828,7 +645,314 @@ void main() {
         throwsA(isA<DomainValidationException>()),
       );
       expect(
+        () => parseBackupJson('{"schemaVersion": "2", "spaces": []}'),
+        throwsA(isA<DomainValidationException>()),
+      );
+      expect(
+        () => parseBackupJson('{"schemaVersion": 3, "spaces": []}'),
+        throwsA(isA<DomainValidationException>()),
+      );
+      expect(
+        () => parseBackupJson('{"version": "1.0.0", "events": []}'),
+        throwsA(isA<DomainValidationException>()),
+      );
+      expect(
         () => parseBackupJson('{"schemaVersion": 2, "spaces": [{"id": "s1"}]}'),
+        throwsA(isA<DomainValidationException>()),
+      );
+    });
+  });
+
+  group('Wave 1 backup hardening regressions', () {
+    test('merge reconciles obsolete payments and splits when incoming tx wins LWW', () async {
+      final seed = buildRichV2Snapshot();
+      await repo.importSnapshot(seed, mode: BackupImportMode.replaceAll);
+
+      final newerMeta = SyncMetadata(
+        version: 2,
+        syncStatus: SyncStatus.pending,
+        updatedByDeviceId: 'device_b',
+        createdAt: fixedNow,
+        updatedAt: fixedNow + 5000,
+      );
+      final updatedTx = seed.transactions
+          .firstWhere((t) => t.id == 'tx_trip_dinner')
+          .copyWith(amountMinor: 300000, sync: newerMeta);
+      final incoming = ExportSnapshot(
+        exportedAtMs: fixedNow + 5000,
+        spaces: [seed.spaces.firstWhere((s) => s.id == 'space_trip')],
+        people: seed.people,
+        transactions: [updatedTx],
+        payments: [
+          TransactionPayment(
+            id: 'pay_trip_bob_new',
+            transactionId: updatedTx.id,
+            personId: 'person_bob',
+            amountMinor: 300000,
+            sync: newerMeta,
+          ),
+        ],
+        splits: [
+          TransactionSplit(
+            id: 'split_trip_bob_new',
+            transactionId: updatedTx.id,
+            personId: 'person_bob',
+            shareMinor: 300000,
+            sync: newerMeta,
+          ),
+        ],
+      );
+
+      await repo.importSnapshot(incoming, mode: BackupImportMode.merge);
+
+      final exported = await repo.exportSnapshot(spaceIds: ['space_trip']);
+      final txPayments =
+          exported.payments.where((p) => p.transactionId == updatedTx.id).toList();
+      final txSplits =
+          exported.splits.where((s) => s.transactionId == updatedTx.id).toList();
+      expect(txPayments.map((p) => p.id), ['pay_trip_bob_new']);
+      expect(txSplits.map((s) => s.id), ['split_trip_bob_new']);
+    });
+
+    test('merge respects LWW and does not regress newer local rows or sheet cells', () async {
+      final seed = buildRichV2Snapshot();
+      await repo.importSnapshot(seed, mode: BackupImportMode.replaceAll);
+
+      // Advance local transaction and sheet cell timestamps.
+      final newerTs = fixedNow + 10000;
+      await db.customStatement(
+        "UPDATE transactions SET title = 'Local Newer Dinner', updated_at = $newerTs, version = 3 WHERE id = 'tx_trip_dinner'",
+      );
+      await db.customStatement(
+        "UPDATE sheet_cells SET value_minor = 99900, updated_at = $newerTs, version = 3 WHERE id = 'cell_amount'",
+      );
+
+      final olderIncoming = ExportSnapshot(
+        exportedAtMs: fixedNow + 1000,
+        transactions: [
+          seed.transactions
+              .firstWhere((t) => t.id == 'tx_trip_dinner')
+              .copyWith(
+                title: 'Stale Incoming Dinner',
+                sync: meta(updatedAt: fixedNow + 1000),
+              ),
+        ],
+        payments: [
+          TransactionPayment(
+            id: 'pay_stale_override',
+            transactionId: 'tx_trip_dinner',
+            personId: 'person_bob',
+            amountMinor: 300000,
+            sync: meta(updatedAt: fixedNow + 1000),
+          ),
+        ],
+        sheetCells: [
+          SheetCell(
+            id: 'cell_amount',
+            rowId: 'row_1',
+            columnId: 'col_amount',
+            valueMinor: 100,
+            sync: SyncMetadata(
+              version: 2,
+              syncStatus: SyncStatus.pending,
+              createdAt: fixedNow,
+              updatedAt: fixedNow + 1000,
+              deletedAt: fixedNow + 1000,
+            ),
+          ),
+        ],
+      );
+
+      await repo.importSnapshot(olderIncoming, mode: BackupImportMode.merge);
+
+      final exported = await repo.exportSnapshot(spaceIds: ['space_trip']);
+      expect(
+        exported.transactions.singleWhere((t) => t.id == 'tx_trip_dinner').title,
+        'Local Newer Dinner',
+      );
+      expect(
+        exported.payments.any((p) => p.id == 'pay_stale_override'),
+        isFalse,
+      );
+      final cell =
+          exported.sheetCells.singleWhere((c) => c.id == 'cell_amount');
+      expect(cell.valueMinor, 99900);
+      expect(cell.sync.deletedAt, isNull);
+    });
+
+    test('merge preserves local self profile and default personal space fields', () async {
+      await repo.exportSnapshot();
+      await db.customStatement(
+        "UPDATE people SET name = 'Anish Local', phone = '1234567890', upi_id = 'anish@upi', avatar_color_key = 'emerald' WHERE id = '$selfPersonId'",
+      );
+      await db.customStatement(
+        "UPDATE spaces SET title = 'My Personal', currency_code = 'USD' WHERE id = '$defaultPersonalSpaceId'",
+      );
+
+      final incoming = ExportSnapshot(
+        exportedAtMs: fixedNow + 5000,
+        people: [
+          Person(
+            id: selfPersonId,
+            name: 'Remote Name',
+            phone: '0000000000',
+            upiId: 'remote@upi',
+            avatarColorKey: 'rose',
+            isSelf: true,
+            sync: meta(updatedAt: fixedNow + 5000),
+          ),
+        ],
+        spaces: [
+          Space(
+            id: defaultPersonalSpaceId,
+            title: 'Remote Personal',
+            kind: SpaceKind.personal,
+            currencyCode: 'EUR',
+            dateMs: fixedNow,
+            enabledModules: const {SpaceModule.activity},
+            isDefaultPersonal: true,
+            sync: meta(updatedAt: fixedNow + 5000),
+          ),
+        ],
+      );
+
+      await repo.importSnapshot(incoming, mode: BackupImportMode.merge);
+
+      final after = await repo.exportSnapshot();
+      final self = after.people.singleWhere((p) => p.id == selfPersonId);
+      expect(self.name, 'Anish Local');
+      expect(self.phone, '1234567890');
+      expect(self.upiId, 'anish@upi');
+      expect(self.avatarColorKey, 'emerald');
+
+      final personal =
+          after.spaces.singleWhere((s) => s.id == defaultPersonalSpaceId);
+      expect(personal.title, 'My Personal');
+      expect(personal.currencyCode, 'USD');
+      expect(personal.enabledModules, SpaceKind.personal.defaultModules);
+    });
+
+    test('replaceAll recreates default personal space with valid modules and preserves device_id', () async {
+      final deviceProvider = DriftDeviceIdentityProvider(db);
+      final localRepo = DriftBackupRepository(db, deviceProvider);
+      final originalDeviceId = await deviceProvider.getDeviceId();
+
+      await localRepo.importSnapshot(
+        const ExportSnapshot(exportedAtMs: fixedNow),
+        mode: BackupImportMode.replaceAll,
+      );
+
+      deviceProvider.invalidateCache();
+      final afterDeviceId = await deviceProvider.getDeviceId();
+      expect(afterDeviceId, originalDeviceId);
+
+      final exported = await localRepo.exportSnapshot();
+      final defaultSpace =
+          exported.spaces.singleWhere((s) => s.isDefaultPersonal);
+      expect(defaultSpace.iconKey, 'person');
+      expect(defaultSpace.isPinned, isTrue);
+      expect(defaultSpace.enabledModules, SpaceKind.personal.defaultModules);
+
+      final self = exported.people.singleWhere((p) => p.isSelf);
+      expect(
+        exported.spaceMembers.any(
+          (m) =>
+              m.spaceId == defaultSpace.id &&
+              m.personId == self.id &&
+              m.role == MemberRole.owner &&
+              m.sync.deletedAt == null,
+        ),
+        isTrue,
+      );
+    });
+
+    test('single-space export clears cross-space planItemId reference', () async {
+      final seed = buildRichV2Snapshot();
+      await repo.importSnapshot(seed, mode: BackupImportMode.replaceAll);
+
+      // Link personal tx to trip's plan item directly in DB.
+      await db.customStatement(
+        "UPDATE transactions SET plan_item_id = 'plan_villa' WHERE id = 'tx_personal_coffee'",
+      );
+
+      final exported = await repo.exportSnapshot(
+        spaceIds: [defaultPersonalSpaceId],
+      );
+      expect(exported.planItems, isEmpty);
+      expect(
+        exported.transactions
+            .singleWhere((t) => t.id == 'tx_personal_coffee')
+            .planItemId,
+        isNull,
+      );
+    });
+
+    test('importSnapshot rejects negative amounts, self-to-self settlements, and cross-space refs', () async {
+      final badTx = ExportSnapshot(
+        exportedAtMs: fixedNow,
+        transactions: [
+          LedgerTransaction(
+            id: 'tx_neg',
+            spaceId: 's1',
+            title: 'Bad',
+            type: TransactionType.expense,
+            amountMinor: -100,
+            splitMode: SplitMode.none,
+            occurredAtMs: fixedNow,
+            sync: meta(),
+          ),
+        ],
+      );
+      await expectLater(
+        () => repo.importSnapshot(badTx),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      final selfSettlement = ExportSnapshot(
+        exportedAtMs: fixedNow,
+        settlements: [
+          Settlement(
+            id: 'set_self',
+            spaceId: 's1',
+            fromPersonId: 'p1',
+            toPersonId: 'p1',
+            amountMinor: 500,
+            settledAtMs: fixedNow,
+            sync: meta(),
+          ),
+        ],
+      );
+      await expectLater(
+        () => repo.importSnapshot(selfSettlement),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      final crossSpacePlan = ExportSnapshot(
+        exportedAtMs: fixedNow,
+        planItems: [
+          PlanItem(
+            id: 'plan_s2',
+            spaceId: 's2',
+            title: 'Other space item',
+            sync: meta(),
+          ),
+        ],
+        transactions: [
+          LedgerTransaction(
+            id: 'tx_cross',
+            spaceId: 's1',
+            title: 'Cross space',
+            type: TransactionType.expense,
+            amountMinor: 100,
+            splitMode: SplitMode.none,
+            planItemId: 'plan_s2',
+            occurredAtMs: fixedNow,
+            sync: meta(),
+          ),
+        ],
+      );
+      await expectLater(
+        () => repo.importSnapshot(crossSpacePlan),
         throwsA(isA<DomainValidationException>()),
       );
     });
@@ -1228,5 +1352,172 @@ void main() {
       expect(csv, contains('Deleted person'));
       expect(csv, isNot(contains('deleted-uuid-123')));
     });
+
+    test(
+      'merge respects LWW for partial-snapshot payments/splits when parent tx is omitted',
+      () async {
+        final seed = buildRichV2Snapshot();
+        await repo.importSnapshot(seed, mode: BackupImportMode.replaceAll);
+
+        final newerTs = fixedNow + 20000;
+        final existingPay = seed.payments.first;
+        final existingSplit = seed.splits.first;
+
+        await db.customStatement(
+          "UPDATE transaction_payments SET amount_minor = 88888, updated_at = $newerTs, version = 5 WHERE id = '${existingPay.id}'",
+        );
+        await db.customStatement(
+          "UPDATE transaction_splits SET share_minor = 77777, updated_at = $newerTs, version = 5 WHERE id = '${existingSplit.id}'",
+        );
+
+        final partialOlder = ExportSnapshot(
+          exportedAtMs: fixedNow + 1000,
+          payments: [
+            existingPay.copyWith(
+              amountMinor: 11111,
+              sync: SyncMetadata(
+                version: 2,
+                syncStatus: SyncStatus.pending,
+                updatedByDeviceId: 'device_a',
+                createdAt: fixedNow,
+                updatedAt: fixedNow + 1000,
+              ),
+            ),
+          ],
+          splits: [
+            existingSplit.copyWith(
+              shareMinor: 22222,
+              sync: SyncMetadata(
+                version: 2,
+                syncStatus: SyncStatus.pending,
+                updatedByDeviceId: 'device_a',
+                createdAt: fixedNow,
+                updatedAt: fixedNow + 1000,
+              ),
+            ),
+          ],
+        );
+
+        await repo.importSnapshot(partialOlder, mode: BackupImportMode.merge);
+
+        final exported = await repo.exportSnapshot(spaceIds: ['space_trip']);
+        expect(
+          exported.payments
+              .singleWhere((p) => p.id == existingPay.id)
+              .amountMinor,
+          88888,
+        );
+        expect(
+          exported.splits
+              .singleWhere((s) => s.id == existingSplit.id)
+              .shareMinor,
+          77777,
+        );
+      },
+    );
+
+    test(
+      'watchSpaceSummaries ignores non-currency sheet cells and non-expense/iou splits',
+      () async {
+        final seed = buildRichV2Snapshot();
+        await repo.importSnapshot(seed, mode: BackupImportMode.replaceAll);
+
+        // Add a non-currency summed sheet column with value_minor set.
+        await db.into(db.sheetColumns).insert(
+          SheetColumnsCompanion.insert(
+            id: 'col_num_sum',
+            spaceId: 'space_trip',
+            key: 'count',
+            label: 'Count',
+            type: SheetColumnType.number.name,
+            position: 99,
+            isSummed: const Value(true),
+            createdAt: fixedNow,
+            updatedAt: fixedNow,
+          ),
+        );
+        await db.into(db.sheetCells).insert(
+          SheetCellsCompanion.insert(
+            id: 'cell_num_sum',
+            rowId: 'row_1',
+            columnId: 'col_num_sum',
+            valueMinor: const Value(500000),
+            createdAt: fixedNow,
+            updatedAt: fixedNow,
+          ),
+        );
+
+        // Add a poolIn transaction with split_mode != 'none' and payment/split rows.
+        await db.into(db.transactions).insert(
+          TransactionsCompanion.insert(
+            id: 'tx_pool_split',
+            spaceId: 'space_trip',
+            type: TransactionType.poolIn.name,
+            title: 'Pool In Split',
+            amountMinor: 100000,
+            currencyCode: const Value('INR'),
+            paymentMethod: Value(PaymentMethod.upi.name),
+            splitMode: Value(SplitMode.equal.name),
+            occurredAt: fixedNow,
+            createdAt: fixedNow,
+            updatedAt: fixedNow,
+          ),
+        );
+        await db.into(db.transactionPayments).insert(
+          TransactionPaymentsCompanion.insert(
+            id: 'pay_pool_split',
+            transactionId: 'tx_pool_split',
+            personId: selfPersonId,
+            amountMinor: 100000,
+            createdAt: fixedNow,
+            updatedAt: fixedNow,
+          ),
+        );
+        await db.into(db.transactionSplits).insert(
+          TransactionSplitsCompanion.insert(
+            id: 'spl_pool_split',
+            transactionId: 'tx_pool_split',
+            personId: 'person_bob',
+            shareMinor: 100000,
+            createdAt: fixedNow,
+            updatedAt: fixedNow,
+          ),
+        );
+
+        final spaceRepo = DriftSpaceRepository(
+          db,
+          DriftSyncOutboxWriter(db),
+          InMemoryDeviceIdentityProvider(deviceId: 'device_local'),
+        );
+        final summaries = await spaceRepo.watchSpaceSummaries().first;
+        final trip = summaries.singleWhere((s) => s.space.id == 'space_trip');
+        // col_num_sum (500000) must not inflate totalCollectedMinor (only 100000 poolIn + currency cells).
+        expect(trip.totalCollectedMinor, isNot(greaterThanOrEqualTo(500000)));
+        // tx_pool_split must not contribute +100000 to userNetMinor.
+        expect(trip.userNetMinor, lessThan(100000));
+      },
+    );
+
+    test(
+      'reviving canonical default personal space resets kind to personal',
+      () async {
+        await repo.exportSnapshot();
+        await db.customStatement(
+          "UPDATE spaces SET kind = 'split', is_default_personal = 1, deleted_at = $fixedNow WHERE id = '$defaultPersonalSpaceId'",
+        );
+
+        await repo.importSnapshot(
+          ExportSnapshot(exportedAtMs: fixedNow + 1000),
+          mode: BackupImportMode.merge,
+        );
+
+        final row = await (db.select(db.spaces)
+              ..where((t) => t.id.equals(defaultPersonalSpaceId)))
+            .getSingle();
+        expect(row.deletedAt, isNull);
+        expect(row.isDefaultPersonal, isTrue);
+        expect(row.kind, SpaceKind.personal.name);
+      },
+    );
   });
 }

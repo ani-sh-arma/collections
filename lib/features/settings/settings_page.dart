@@ -437,7 +437,7 @@ class _SettingsPageState extends State<SettingsPage> {
               _SettingsNavRow(
                 icon: Icons.save_alt_rounded,
                 title: 'Backup and restore',
-                subtitle: 'Export JSON, restore backups, or import v1 files',
+                subtitle: 'Export JSON or restore local backups',
                 onTap: _openBackupRestore,
               ),
               _SettingsNavRow(

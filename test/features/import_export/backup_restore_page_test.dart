@@ -8,7 +8,6 @@ import 'package:collections/core/database/seed.dart' show selfPersonId;
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/drift/drift_backup_repository.dart';
 import 'package:collections/core/repositories/drift/drift_person_repository.dart';
-import 'package:collections/core/repositories/drift/drift_sheet_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
@@ -35,7 +34,6 @@ void main() {
   late DriftBackupRepository backupRepo;
   late DriftSpaceRepository spaceRepo;
   late DriftPersonRepository personRepo;
-  late DriftSheetRepository sheetRepo;
   late Directory backupsDir;
 
   setUp(() async {
@@ -45,7 +43,6 @@ void main() {
     backupRepo = DriftBackupRepository(db, deviceId);
     spaceRepo = DriftSpaceRepository(db, outbox, deviceId);
     personRepo = DriftPersonRepository(db, outbox, deviceId);
-    sheetRepo = DriftSheetRepository(db, outbox, deviceId);
     backupsDir = await Directory.systemTemp.createTemp('collections_backup_');
 
     // Trigger DB initialization + default seed.
@@ -178,96 +175,6 @@ void main() {
       ],
     );
     return const JsonEncoder.withIndent('  ').convert(snapshot.toJson());
-  }
-
-  String buildLegacyV1BackupJson() {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    return jsonEncode({
-      'version': '1.0.0',
-      'exportedAt': now,
-      'events': [
-        {
-          'event': {
-            'id': 'legacy_event_1',
-            'title': 'Legacy Society Fund',
-            'description': 'Migrated from v1',
-            'date': now,
-            'createdAt': now,
-            'updatedAt': now,
-            'locked': false,
-            'gradientColorA': '#065F46',
-          },
-          'columns': [
-            {
-              'id': 'col_serial',
-              'key': 'serial',
-              'label': 'No.',
-              'type': 'serial',
-              'position': 0,
-              'fixed': true,
-            },
-            {
-              'id': 'col_room',
-              'key': 'room',
-              'label': 'Flat',
-              'type': 'text',
-              'position': 1,
-              'fixed': false,
-            },
-            {
-              'id': 'col_amount',
-              'key': 'amount',
-              'label': 'Amount',
-              'type': 'currency',
-              'position': 2,
-              'fixed': false,
-            },
-            {
-              'id': 'col_action',
-              'key': 'action',
-              'label': 'Action',
-              'type': 'action',
-              'position': 3,
-              'fixed': false,
-            },
-          ],
-          'rows': [
-            {
-              'id': 'row_1',
-              'position': 1,
-              'createdAt': now,
-              'updatedAt': now,
-            },
-            {
-              'id': 'row_2',
-              'position': 2,
-              'createdAt': now,
-              'updatedAt': now,
-            },
-          ],
-          'cells': [
-            {
-              'id': 'cell_r1_room',
-              'rowId': 'row_1',
-              'columnId': 'col_room',
-              'valueText': 'A-101',
-            },
-            {
-              'id': 'cell_r1_amt',
-              'rowId': 'row_1',
-              'columnId': 'col_amount',
-              'valueNumber': 500,
-            },
-            {
-              'id': 'cell_r2_room',
-              'rowId': 'row_2',
-              'columnId': 'col_room',
-              'valueText': 'A-102',
-            },
-          ],
-        },
-      ],
-    });
   }
 
   group('BackupRestorePage', () {
@@ -426,16 +333,58 @@ void main() {
     );
 
     testWidgets(
-      'imports a legacy v1 JSON file with conversion notice into Collection space and sheet rows',
+      'preview sheet counts only active non-deleted records',
       (tester) async {
-        final legacyJson = buildLegacyV1BackupJson();
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final activeSync = SyncMetadata.initial(nowMs: now);
+        final deletedSync = SyncMetadata(
+          version: 2,
+          syncStatus: SyncStatus.pending,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: now,
+        );
+        final snapshot = ExportSnapshot(
+          version: '2.0.0',
+          schemaVersion: 2,
+          exportedAtMs: now,
+          people: [
+            Person(
+              id: selfPersonId,
+              name: 'You',
+              isSelf: true,
+              sync: activeSync,
+            ),
+            Person(
+              id: 'p_tombstoned',
+              name: 'Deleted Friend',
+              sync: deletedSync,
+            ),
+          ],
+          spaces: [
+            Space(
+              id: 's_active',
+              title: 'Active',
+              kind: SpaceKind.personal,
+              dateMs: now,
+              sync: activeSync,
+            ),
+            Space(
+              id: 's_deleted',
+              title: 'Deleted',
+              kind: SpaceKind.personal,
+              dateMs: now,
+              sync: deletedSync,
+            ),
+          ],
+        );
 
         await tester.pumpWidget(
           wrap(
             BackupRestorePage(
               backupRepository: backupRepo,
               localBackupsDirectory: backupsDir,
-              pickBackupJson: () async => legacyJson,
+              pickBackupJson: () async => jsonEncode(snapshot.toJson()),
               shareFile: ({
                 required content,
                 required fileName,
@@ -452,32 +401,9 @@ void main() {
         await pumpUntilFound(tester, find.text('Import backup'));
         await tester.pumpAndSettle();
 
-        expect(
-          find.text('Legacy v1 backup (v1.0.0) — will be converted to v2'),
-          findsOneWidget,
-        );
-
-        await tester.ensureVisible(find.text('Merge backup'));
-        await tester.tap(find.text('Merge backup'));
-        await drainAsync(tester, 250);
-        await pumpUntilFound(
-          tester,
-          find.text('Imported 1 space, 0 transactions, 2 sheet rows.'),
-        );
-
-        final importedSpace = await tester.runAsync(
-          () => spaceRepo.getSpaceById('legacy_event_1'),
-        );
-        expect(importedSpace, isNotNull);
-        expect(importedSpace!.kind, SpaceKind.collection);
-        expect(importedSpace.title, 'Legacy Society Fund');
-
-        final sheet = await tester.runAsync(
-          () => sheetRepo.watchSheet('legacy_event_1').first,
-        );
-        expect(sheet, isNotNull);
-        expect(sheet!.rows.length, 2);
-        expect(sheet.columns.any((c) => c.key == 'action'), isFalse);
+        // Both Spaces and People should display 1 (ignoring the tombstoned record).
+        expect(find.text('1'), findsNWidgets(2));
+        expect(find.text('2'), findsNothing);
       },
     );
 
@@ -528,6 +454,9 @@ void main() {
         );
         await tester.ensureVisible(replaceButton);
         await tester.tap(replaceButton);
+        await pumpUntilFound(tester, find.text('Replace all local data?'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(TextButton, 'Erase & replace'));
         await drainAsync(tester, 250);
         await pumpUntilFound(
           tester,

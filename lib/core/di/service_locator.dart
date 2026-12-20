@@ -3,7 +3,6 @@ import 'dart:developer';
 import 'package:get_it/get_it.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../../app/theme_cubit.dart';
 import '../database/database.dart';
 import '../database/drift_device_identity_provider.dart';
 import '../repositories/backup_repository.dart';
@@ -32,19 +31,19 @@ final GetIt sl = GetIt.instance;
 
 Future<void> setupServiceLocator() async {
   try {
-    // Preferences & app theme
+    // Preferences
     if (!sl.isRegistered<PreferencesRepository>()) {
       final prefs = await SharedPreferences.getInstance();
       sl.registerLazySingleton<PreferencesRepository>(
         () => SharedPreferencesRepository(prefs),
       );
     }
-    sl.registerFactory<ThemeCubit>(
-      () => ThemeCubit(sl<PreferencesRepository>()),
-    );
 
     // Database
-    sl.registerLazySingleton<AppDatabase>(() => AppDatabase());
+    sl.registerLazySingleton<AppDatabase>(
+      () => AppDatabase(),
+      dispose: (db) => db.close(),
+    );
 
     // Sync & device identity
     sl.registerLazySingleton<DeviceIdentityProvider>(
@@ -120,10 +119,16 @@ Future<void> setupServiceLocator() async {
       () => DriftBackupRepository(
         sl<AppDatabase>(),
         sl<DeviceIdentityProvider>(),
+        conflictResolver: sl<ConflictResolver>(),
+        outboxWriter: sl<SyncOutboxWriter>(),
       ),
     );
+
+    // Eagerly open and verify the database so startup errors trigger recovery.
+    await sl<AppDatabase>().customSelect('SELECT 1').getSingle();
   } catch (e) {
     log('Error setting up service locator: $e');
+    await sl.reset();
     rethrow;
   }
 }
