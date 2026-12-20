@@ -125,6 +125,56 @@ void main() {
         () => Money.fromJson({'amountMinor': 100, 'currencyCode': 123}),
         throwsA(isA<DomainValidationException>()),
       );
+      expect(
+        Money.fromJson({'amountMinor': 100, 'currencyCode': '  usd  '}),
+        const Money(100, 'USD'),
+      );
+      expect(
+        Money.fromJson({'amountMinor': 100, 'currencyCode': '   '}),
+        const Money(100, 'INR'),
+      );
+    });
+
+    test('guards overflow, unknown locales, int.min, and currency trimming', () {
+      // Overflow guards in Money.fromMajor.
+      expect(
+        () => Money.fromMajor(9223372036854775807, 'INR'),
+        throwsA(isA<DomainValidationException>()),
+      );
+      expect(
+        () => Money.fromMajor(1e307, 'INR'),
+        throwsA(isA<DomainValidationException>()),
+      );
+      expect(
+        () => Money.fromMajor(1e20, 'INR'),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      // Unknown locale falls back cleanly instead of throwing ArgumentError.
+      expect(
+        Money.fromMajor(1250, 'INR').format(locale: 'zz_ZZ'),
+        '₹1,250',
+      );
+
+      // int.min cannot be negated and formats with a single leading '-'.
+      const minMoney = Money(-9223372036854775808, 'INR');
+      expect(() => minMoney.abs, throwsA(isA<DomainValidationException>()));
+      expect(() => -minMoney, throwsA(isA<DomainValidationException>()));
+      final formattedMin = minMoney.format();
+      expect(formattedMin.startsWith('-'), isTrue);
+      expect(formattedMin.startsWith('--'), isFalse);
+
+      // Currency code trimming & uppercase normalization.
+      expect(const Money(100, ' inr '), const Money(100, 'INR'));
+      expect(
+        const Money(100, ' inr ') + const Money(50, 'INR'),
+        const Money(150, ' inr '),
+      );
+
+      // Blank currency code resolves to INR so format matches Money ==.
+      expect(CurrencyInfo.of(''), CurrencyInfo.inr);
+      expect(CurrencyInfo.of('   '), CurrencyInfo.inr);
+      expect(const Money(100, '').format(), const Money(100, 'INR').format());
     });
   });
 }

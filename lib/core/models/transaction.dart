@@ -209,6 +209,7 @@ class LedgerTransaction extends Equatable {
   }
 
   factory LedgerTransaction.fromJson(Map<String, Object?> json) {
+    final rawCurrency = jsonString(json, 'currencyCode', 'INR').trim();
     return LedgerTransaction(
       id: jsonString(json, 'id'),
       spaceId: jsonString(json, 'spaceId'),
@@ -220,13 +221,16 @@ class LedgerTransaction extends Equatable {
         TransactionType.expense,
       ),
       amountMinor: jsonInt(json, 'amountMinor'),
-      currencyCode: jsonString(json, 'currencyCode', 'INR'),
+      currencyCode: rawCurrency.isEmpty ? 'INR' : rawCurrency,
       paymentMethod: enumFromName(
         PaymentMethod.values,
         json['paymentMethod'],
         PaymentMethod.upi,
       ),
-      splitMode: SplitMode.fromName(jsonNullableString(json, 'splitMode')),
+      splitMode: SplitMode.fromName(
+        jsonNullableString(json, 'splitMode'),
+        fallback: SplitMode.none,
+      ),
       categoryId: jsonNullableString(json, 'categoryId'),
       planItemId: jsonNullableString(json, 'planItemId'),
       occurredAtMs: jsonInt(json, 'occurredAtMs'),

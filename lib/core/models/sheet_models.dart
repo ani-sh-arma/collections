@@ -212,7 +212,9 @@ class SheetCell extends Equatable {
       rowId: rowId ?? this.rowId,
       columnId: columnId ?? this.columnId,
       valueText: resolveNullable<String>(valueText, this.valueText),
-      valueNumber: resolveNullable<double>(valueNumber, this.valueNumber),
+      valueNumber: identical(valueNumber, modelUnset)
+          ? this.valueNumber
+          : (valueNumber as num?)?.toDouble(),
       valueMinor: resolveNullable<int>(valueMinor, this.valueMinor),
       valueBool: resolveNullable<bool>(valueBool, this.valueBool),
       sync: sync ?? this.sync,

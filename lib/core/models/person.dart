@@ -89,39 +89,50 @@ class PersonSpaceBalance extends Equatable {
   final String spaceId;
   final String spaceTitle;
   final int netMinor;
+  final String currencyCode;
 
   const PersonSpaceBalance({
     required this.spaceId,
     required this.spaceTitle,
     required this.netMinor,
+    this.currencyCode = 'INR',
   });
 
   PersonSpaceBalance copyWith({
     String? spaceId,
     String? spaceTitle,
     int? netMinor,
+    String? currencyCode,
   }) {
     return PersonSpaceBalance(
       spaceId: spaceId ?? this.spaceId,
       spaceTitle: spaceTitle ?? this.spaceTitle,
       netMinor: netMinor ?? this.netMinor,
+      currencyCode: currencyCode ?? this.currencyCode,
     );
   }
 
   Map<String, Object?> toJson() {
-    return {'spaceId': spaceId, 'spaceTitle': spaceTitle, 'netMinor': netMinor};
+    return {
+      'spaceId': spaceId,
+      'spaceTitle': spaceTitle,
+      'netMinor': netMinor,
+      'currencyCode': currencyCode,
+    };
   }
 
   factory PersonSpaceBalance.fromJson(Map<String, Object?> json) {
+    final rawCurrency = jsonString(json, 'currencyCode', 'INR').trim().toUpperCase();
     return PersonSpaceBalance(
       spaceId: jsonString(json, 'spaceId'),
       spaceTitle: jsonString(json, 'spaceTitle'),
       netMinor: jsonInt(json, 'netMinor'),
+      currencyCode: rawCurrency.isEmpty ? 'INR' : rawCurrency,
     );
   }
 
   @override
-  List<Object?> get props => [spaceId, spaceTitle, netMinor];
+  List<Object?> get props => [spaceId, spaceTitle, netMinor, currencyCode];
 }
 
 class PersonCrossSpaceBalance extends Equatable {
@@ -134,6 +145,29 @@ class PersonCrossSpaceBalance extends Equatable {
     required this.totalNetMinor,
     this.breakdown = const [],
   });
+
+  /// Non-zero net balances summed per normalized ISO currency code, sorted
+  /// alphabetically by currency code.
+  Map<String, int> get totalsByCurrencyMinor {
+    final sums = <String, int>{};
+    for (final item in breakdown) {
+      final raw = item.currencyCode.trim().toUpperCase();
+      final code = raw.isEmpty ? 'INR' : raw;
+      sums[code] = (sums[code] ?? 0) + item.netMinor;
+    }
+    final nonZeroKeys = sums.entries
+        .where((e) => e.value != 0)
+        .map((e) => e.key)
+        .toList()
+      ..sort();
+    return {for (final k in nonZeroKeys) k: sums[k]!};
+  }
+
+  /// Whether all per-currency net balances are zero.
+  bool get isSettled => totalsByCurrencyMinor.isEmpty;
+
+  /// Whether this person has non-zero balances across more than one currency.
+  bool get hasMultipleCurrencies => totalsByCurrencyMinor.length > 1;
 
   PersonCrossSpaceBalance copyWith({
     Person? person,

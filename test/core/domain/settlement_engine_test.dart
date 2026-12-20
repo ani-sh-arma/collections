@@ -187,5 +187,69 @@ void main() {
         ],
       );
     });
+
+    test('conserves both debtor owedMinor and payer paidMinor across non-divisible multi-payer entries', () {
+      // Naive row-by-row Hamilton rounding gives each debtor [1, 0, 0] or similar
+      // and violates column (payer) conservation! 2D controlled rounding must
+      // conserve EVERY participant's exact net balance.
+      final entries = const [
+        SettlementLedgerEntry(
+          paidMinor: {'p1': 10, 'p2': 10, 'p3': 10},
+          owedMinor: {'d1': 10, 'd2': 10, 'd3': 10},
+        ),
+        SettlementLedgerEntry(
+          paidMinor: {'a': 1, 'b': 1, 'c': 1},
+          owedMinor: {'d': 1, 'e': 1, 'f': 1},
+        ),
+        SettlementLedgerEntry(
+          paidMinor: {'x': 100, 'y': 200, 'z': 300},
+          owedMinor: {'u': 150, 'v': 170, 'w': 280},
+        ),
+      ];
+
+      for (final entry in entries) {
+        final direct = SettlementEngine.directPairwise([entry]);
+        final impliedNet = <String, int>{};
+        for (final t in direct) {
+          impliedNet[t.fromPersonId] =
+              (impliedNet[t.fromPersonId] ?? 0) - t.amountMinor;
+          impliedNet[t.toPersonId] =
+              (impliedNet[t.toPersonId] ?? 0) + t.amountMinor;
+        }
+        final expectedBalances = {
+          for (final b in SettlementEngine.computeNetBalances([entry]))
+            b.personId: b.netMinor,
+        };
+        for (final e in expectedBalances.entries) {
+          expect(
+            impliedNet[e.key] ?? 0,
+            e.value,
+            reason: 'Net balance mismatch for ${e.key} in entry $entry',
+          );
+        }
+      }
+    });
+
+    test('rejects unbalanced entries and handles zero-total entries', () {
+      expect(
+        () => SettlementEngine.directPairwise(const [
+          SettlementLedgerEntry(
+            paidMinor: {'a': 100},
+            owedMinor: {'b': 90},
+          ),
+        ]),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      expect(
+        SettlementEngine.directPairwise(const [
+          SettlementLedgerEntry(
+            paidMinor: {'a': 0},
+            owedMinor: {'b': 0},
+          ),
+        ]),
+        isEmpty,
+      );
+    });
   });
 }

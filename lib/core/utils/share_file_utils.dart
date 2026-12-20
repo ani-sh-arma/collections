@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 const String _backupFolderName = 'backups';
+const Duration _staleShareDirMaxAge = Duration(hours: 1);
 
 /// Metadata describing a locally stored JSON backup file.
 class LocalBackupFileInfo extends Equatable {
@@ -57,8 +58,26 @@ String sanitizeFileSlug(String raw, {String fallback = 'export'}) {
   return cleaned.isEmpty ? fallback : cleaned;
 }
 
-/// Writes [jsonContent] to the local backups directory (or [directoryOverride])
-/// and returns its [LocalBackupFileInfo].
+/// Sanitizes an arbitrary filename by stripping directory separators, control
+/// characters, and reserved filesystem characters, rejecting empty or dot-only
+/// names.
+String _sanitizeFileName(String raw, {required String fallback}) {
+  var name = raw.replaceAll('\\', '/');
+  name = p.basename(name.trim());
+  name = name
+      .replaceAll(RegExp(r'[\x00-\x1f\x7f/:*?"<>|]+'), '_')
+      .trim();
+  if (name.isEmpty ||
+      name == '.' ||
+      name == '..' ||
+      RegExp(r'^\.+$').hasMatch(name)) {
+    return fallback;
+  }
+  return name;
+}
+
+/// Writes [jsonContent] atomically to the local backups directory (or
+/// [directoryOverride]) and returns its [LocalBackupFileInfo].
 Future<LocalBackupFileInfo> saveLocalBackup(
   String jsonContent, {
   String? fileName,
@@ -67,19 +86,45 @@ Future<LocalBackupFileInfo> saveLocalBackup(
   final dir = await _resolveBackupsDirectory(
     directoryOverride: directoryOverride,
   );
-  final candidateName =
-      fileName != null && fileName.trim().isNotEmpty
-          ? p.basename(fileName.trim())
-          : '';
-  final resolvedName =
-      candidateName.isNotEmpty &&
-              candidateName != '.' &&
-              candidateName != '..' &&
-              candidateName != p.separator
-          ? candidateName
-          : generateBackupFileName();
-  final file = File(p.join(dir.path, resolvedName));
-  await file.writeAsString(jsonContent);
+  final hasExplicitName = fileName != null && fileName.trim().isNotEmpty;
+  var resolvedName = hasExplicitName
+      ? _sanitizeFileName(fileName, fallback: generateBackupFileName())
+      : generateBackupFileName();
+
+  if (p.extension(resolvedName).toLowerCase() != '.json') {
+    resolvedName = '$resolvedName.json';
+  }
+
+  // Avoid 1-second timestamp collisions for auto-generated backup names.
+  var file = File(p.join(dir.path, resolvedName));
+  if (!hasExplicitName && await file.exists()) {
+    final base = p.basenameWithoutExtension(resolvedName);
+    final ext = p.extension(resolvedName);
+    var counter = 1;
+    do {
+      resolvedName = '${base}_$counter$ext';
+      file = File(p.join(dir.path, resolvedName));
+      counter++;
+    } while (await file.exists());
+  }
+
+  final tempFile = File(
+    p.join(dir.path, '.$resolvedName.${DateTime.now().microsecondsSinceEpoch}.tmp'),
+  );
+  try {
+    await tempFile.writeAsString(jsonContent, flush: true);
+    await tempFile.rename(file.path);
+  } catch (_) {
+    try {
+      if (await tempFile.exists()) {
+        await tempFile.delete();
+      }
+    } catch (_) {
+      // Best-effort cleanup of temp file.
+    }
+    rethrow;
+  }
+
   final stat = await file.stat();
   return LocalBackupFileInfo(
     path: file.path,
@@ -103,24 +148,43 @@ Future<List<LocalBackupFileInfo>> listLocalBackups({
   for (final entity in entities) {
     if (entity is! File) continue;
     if (p.extension(entity.path).toLowerCase() != '.json') continue;
-    final stat = await entity.stat();
-    backups.add(
-      LocalBackupFileInfo(
-        path: entity.path,
-        fileName: p.basename(entity.path),
-        sizeBytes: stat.size,
-        modifiedAt: stat.modified,
-      ),
-    );
+    try {
+      final stat = await entity.stat();
+      if (stat.type == FileSystemEntityType.notFound) continue;
+      backups.add(
+        LocalBackupFileInfo(
+          path: entity.path,
+          fileName: p.basename(entity.path),
+          sizeBytes: stat.size,
+          modifiedAt: stat.modified,
+        ),
+      );
+    } on FileSystemException {
+      // File may have been deleted concurrently while listing.
+    }
   }
 
   backups.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
   return backups;
 }
 
-/// Deletes the local backup file at [path] if it exists.
-Future<void> deleteLocalBackup(String path) async {
-  final file = File(path);
+/// Deletes the local backup file at [path] if it exists and is contained
+/// within the local backups directory (or [directoryOverride]).
+Future<void> deleteLocalBackup(
+  String path, {
+  Directory? directoryOverride,
+}) async {
+  final dir = await _resolveBackupsDirectory(
+    directoryOverride: directoryOverride,
+  );
+  final canonicalDir = p.normalize(p.absolute(dir.path));
+  final canonicalFile = p.normalize(p.absolute(path));
+  if (!p.isWithin(canonicalDir, canonicalFile)) {
+    throw const DomainValidationException(
+      'Cannot delete backup file outside the backups directory.',
+    );
+  }
+  final file = File(canonicalFile);
   if (await file.exists()) {
     await file.delete();
   }
@@ -139,7 +203,10 @@ Future<int> cleanupOldBackups({
   var deleted = 0;
   for (final info in backups.skip(keepCount)) {
     try {
-      await deleteLocalBackup(info.path);
+      await deleteLocalBackup(
+        info.path,
+        directoryOverride: directoryOverride,
+      );
       deleted++;
     } catch (_) {
       // Best-effort cleanup; ignore files that cannot be removed.
@@ -164,17 +231,29 @@ Future<String> readTextFile(String path) async {
 /// Opens the platform file picker for a `.json` backup file and returns its
 /// contents as a UTF-8 string, or `null` if the user cancelled.
 Future<String?> pickJsonBackupFile() async {
-  final result = await FilePicker.platform.pickFiles(
-    type: FileType.custom,
-    allowedExtensions: const ['json'],
-    allowMultiple: false,
-    withData: true,
-  );
+  // On Android, SAF providers often report `.json` as `application/octet-stream`,
+  // causing `FileType.custom` to grey out valid backup files.
+  final result = Platform.isAndroid
+      ? await FilePicker.platform.pickFiles(
+          type: FileType.any,
+          allowMultiple: false,
+          withData: true,
+        )
+      : await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: const ['json'],
+          allowMultiple: false,
+          withData: true,
+        );
   if (result == null || result.files.isEmpty) {
     return null;
   }
 
   final picked = result.files.single;
+  final ext = p.extension(picked.name).toLowerCase();
+  if (ext.isNotEmpty && ext != '.json') {
+    throw const DomainValidationException('Please select a .json backup file.');
+  }
   final bytes = picked.bytes;
   if (bytes != null) {
     try {
@@ -192,8 +271,12 @@ Future<String?> pickJsonBackupFile() async {
   return null;
 }
 
-/// Writes [content] to a temporary file, invokes the platform share sheet via
-/// `share_plus`, and removes the temporary file afterwards.
+/// Writes [content] to a temporary file and invokes the platform share sheet
+/// via `share_plus`.
+///
+/// Stale share directories older than 1 hour are cleaned up at the start of
+/// each call rather than immediately after `share()` returns, avoiding race
+/// conditions with iOS share extensions and Android receiving apps.
 Future<void> shareTextFile({
   required String content,
   required String fileName,
@@ -202,34 +285,62 @@ Future<void> shareTextFile({
   Rect? sharePositionOrigin,
 }) async {
   final tempRoot = await getTemporaryDirectory();
+  await _cleanupStaleShareDirs(tempRoot);
+
   final shareDir = await tempRoot.createTemp('collections_share_');
-  final candidate = p.basename(fileName.trim());
-  final safeName =
-      candidate.isNotEmpty &&
-              candidate != '.' &&
-              candidate != '..' &&
-              candidate != p.separator
-          ? candidate
-          : generateBackupFileName();
+  final safeName = _sanitizeFileName(
+    fileName,
+    fallback: generateBackupFileName(),
+  );
   final file = File(p.join(shareDir.path, safeName));
-  await file.writeAsString(content);
+  final normalizedText =
+      (text != null && text.trim().isNotEmpty) ? text : null;
+  final normalizedSubject =
+      (subject != null && subject.trim().isNotEmpty) ? subject : null;
+
+  var shareInvoked = false;
   try {
+    await file.writeAsString(content);
+    shareInvoked = true;
     await SharePlus.instance.share(
       ShareParams(
         files: [XFile(file.path)],
-        text: text,
-        subject: subject,
+        text: normalizedText,
+        subject: normalizedSubject,
         sharePositionOrigin: sharePositionOrigin,
       ),
     );
-  } finally {
-    try {
-      if (await shareDir.exists()) {
-        await shareDir.delete(recursive: true);
+  } catch (_) {
+    if (!shareInvoked) {
+      try {
+        if (await shareDir.exists()) {
+          await shareDir.delete(recursive: true);
+        }
+      } catch (_) {
+        // Best-effort cleanup if writing failed before sharing.
       }
-    } catch (_) {
-      // OS share target may have already removed or locked the temp file.
     }
+    rethrow;
+  }
+}
+
+Future<void> _cleanupStaleShareDirs(Directory tempRoot) async {
+  try {
+    final cutoff = DateTime.now().subtract(_staleShareDirMaxAge);
+    await for (final entity in tempRoot.list()) {
+      if (entity is! Directory) continue;
+      if (!p.basename(entity.path).startsWith('collections_share_')) continue;
+      try {
+        final stat = await entity.stat();
+        if (stat.modified.isBefore(cutoff)) {
+          await entity.delete(recursive: true);
+        }
+      } catch (_) {
+        // Best-effort stale directory cleanup.
+      }
+    }
+  } catch (_) {
+    // Ignore errors listing temp root.
   }
 }
 

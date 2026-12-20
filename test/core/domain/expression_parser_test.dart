@@ -40,6 +40,24 @@ void main() {
       expect(ExpressionParser.evaluate('.'), isNull);
       expect(ExpressionParser.evaluate('12abc'), isNull);
       expect(ExpressionParser.evaluate('2(3)'), isNull);
+      // Malformed comma groupings.
+      expect(ExpressionParser.evaluate('1,2'), isNull);
+      expect(ExpressionParser.evaluate('1,,,,2'), isNull);
+      expect(ExpressionParser.evaluate(',500'), isNull);
+      expect(ExpressionParser.evaluate('100,'), isNull);
+      expect(ExpressionParser.evaluate('1.2,3'), isNull);
+      expect(ExpressionParser.evaluate('123,45,678'), isNull);
+      // Valid Indian groupings remain accepted.
+      expect(ExpressionParser.evaluate('1,25,000'), 125000.0);
+      expect(ExpressionParser.evaluate('12,34,567'), 1234567.0);
+    });
+
+    test('guards against deep recursion and long unary chains', () {
+      final deepParens = '${'(' * 80}1${')' * 80}';
+      expect(ExpressionParser.evaluate(deepParens), isNull);
+
+      final unaryChain = '${'-' * 2000}5';
+      expect(ExpressionParser.evaluate(unaryChain), 5.0);
     });
   });
 
@@ -60,6 +78,21 @@ void main() {
         () => ExpressionParser.evaluateToMinor('10', decimalDigits: -1),
         throwsA(isA<DomainValidationException>()),
       );
+      expect(
+        () => ExpressionParser.evaluateToMinor('10', decimalDigits: 13),
+        throwsA(isA<DomainValidationException>()),
+      );
+      // Exact plain-decimal fast path avoids IEEE-754 drift.
+      expect(ExpressionParser.evaluateToMinor('1.005'), 101);
+      expect(ExpressionParser.evaluateToMinor('-1.005'), -101);
+      expect(ExpressionParser.evaluateToMinor('1,25,000.005'), 12500001);
+      expect(ExpressionParser.evaluateToMinor('1,2'), isNull);
+      // Huge results return null instead of saturating.
+      expect(ExpressionParser.evaluateToMinor('100000000000000000'), isNull);
+      expect(
+        ExpressionParser.evaluateToMinor('1000000000000000 * 10'),
+        isNull,
+      );
     });
   });
 
@@ -71,9 +104,13 @@ void main() {
       expect(ExpressionParser.isExpression('-100'), isFalse);
       expect(ExpressionParser.isExpression('  -1,250.25  '), isFalse);
       expect(ExpressionParser.isExpression('-'), isFalse);
+      expect(ExpressionParser.isExpression('+100'), isFalse);
+      expect(ExpressionParser.isExpression('  +1,250.25  '), isFalse);
+      expect(ExpressionParser.isExpression('+'), isFalse);
 
       expect(ExpressionParser.isExpression('100 + 200'), isTrue);
       expect(ExpressionParser.isExpression('-100 + 50'), isTrue);
+      expect(ExpressionParser.isExpression('+100 + 50'), isTrue);
       expect(ExpressionParser.isExpression('500 - 100'), isTrue);
       expect(ExpressionParser.isExpression('50 × 2'), isTrue);
       expect(ExpressionParser.isExpression('100 ÷ 4'), isTrue);
