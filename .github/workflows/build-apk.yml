@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (e.g. v1.0.0)'
+        description: 'Release tag (e.g. v2.0.0)'
         required: true
-        default: 'v1.0.0'
+        default: 'v2.0.0'
 
 jobs:
   build:
@@ -46,6 +46,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.3'
           cache: true
 
       - name: Get Flutter dependencies
@@ -56,6 +57,28 @@ jobs:
 
       - name: Analyze code
         run: flutter analyze --no-fatal-infos
+
+      - name: Run tests
+        run: flutter test
+
+      - name: Configure Android release signing (optional)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            KEYSTORE_FILE="$RUNNER_TEMP/release-keystore.jks"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$ANDROID_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$ANDROID_KEY_PASSWORD" >> "$GITHUB_ENV"
+            echo "Configured release keystore signing."
+          else
+            echo "::notice::Android keystore secrets not set; falling back to debug signing."
+          fi
 
       - name: Build release APK
         run: flutter build apk --release --split-per-abi
@@ -68,12 +91,11 @@ jobs:
           body: |
             ## Collections ${{ steps.tag.outputs.tag }}
 
-            ### What's new
-            - Smooth, lag-free collection table with quiet state refresh
-            - No abrupt UI flashes when adding/deleting rows and columns
-            - Proper autosave for all cell edits via SQLite (Drift)
-            - Local-first: all data stored in SQLite, no network required
-            - Improved controller lifecycle for new rows and columns
+            ### Highlights
+            - Offline-first personal and shared expense management across spaces
+            - People balances, settlements, budgets, plans, and custom collection sheets
+            - Full backup and restore support with trash recovery
+            - Local-first SQLite (Drift) storage — no account or network required
 
             ### Installation
             Download the APK matching your device:
