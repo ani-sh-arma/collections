@@ -525,11 +525,27 @@ void main() {
         // Wait for snackbar dismissal before next swipe.
         await tester.pump(const Duration(seconds: 1));
 
-        // Swipe left -> soft delete.
+        // Swipe left -> cancel keeps item.
         await tester.drag(
           find.byKey(const ValueKey('plan_dismiss_swipe_item')),
           const Offset(-500, 0),
         );
+        await tester.pumpAndSettle();
+        expect(find.text('Delete plan item?'), findsOneWidget);
+        await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+        await tester.pumpAndSettle();
+
+        items = await planRepo.watchPlanItems(planSpace.id).first;
+        expect(items, hasLength(1));
+
+        // Swipe left -> confirm soft delete.
+        await tester.drag(
+          find.byKey(const ValueKey('plan_dismiss_swipe_item')),
+          const Offset(-500, 0),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Delete plan item?'), findsOneWidget);
+        await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
         await tester.pumpAndSettle();
 
         items = await planRepo.watchPlanItems(planSpace.id).first;

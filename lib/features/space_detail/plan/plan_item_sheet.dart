@@ -83,6 +83,11 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
   late final TextEditingController _amountController;
   late final TextEditingController _noteController;
 
+  final FocusNode _titleFocusNode = FocusNode();
+  final FocusNode _amountFocusNode = FocusNode();
+  final FocusNode _noteFocusNode = FocusNode();
+  bool _didRequestInitialFocus = false;
+
   late PlanItemStatus _status;
   late String? _selectedCategoryId;
   late String? _selectedOwnerId;
@@ -124,6 +129,14 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
 
     _titleController.addListener(_clearErrorOnEdit);
     _amountController.addListener(_onAmountChanged);
+
+    if (!_isEditing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _didRequestInitialFocus) return;
+        _didRequestInitialFocus = true;
+        _titleFocusNode.requestFocus();
+      });
+    }
   }
 
   @override
@@ -133,6 +146,9 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
     _titleController.dispose();
     _amountController.dispose();
     _noteController.dispose();
+    _titleFocusNode.dispose();
+    _amountFocusNode.dispose();
+    _noteFocusNode.dispose();
     super.dispose();
   }
 
@@ -406,9 +422,10 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
             TextField(
               key: const ValueKey('plan_item_title_field'),
               controller: _titleController,
-              autofocus: !_isEditing,
+              focusNode: _titleFocusNode,
               textCapitalization: TextCapitalization.sentences,
               textInputAction: TextInputAction.next,
+              onSubmitted: (_) => _amountFocusNode.requestFocus(),
               decoration: const InputDecoration(
                 hintText: 'e.g. Resort booking',
               ),
@@ -424,8 +441,10 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
             TextField(
               key: const ValueKey('plan_item_amount_field'),
               controller: _amountController,
+              focusNode: _amountFocusNode,
               keyboardType: TextInputType.text,
               textInputAction: TextInputAction.next,
+              onSubmitted: (_) => _noteFocusNode.requestFocus(),
               style: AppTypography.amountLarge(palette),
               decoration: InputDecoration(
                 prefixText: '${_currency.symbol} ',
@@ -676,7 +695,13 @@ class _PlanItemSheetState extends State<_PlanItemSheet> {
             TextField(
               key: const ValueKey('plan_item_note_field'),
               controller: _noteController,
+              focusNode: _noteFocusNode,
               textCapitalization: TextCapitalization.sentences,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) {
+                _noteFocusNode.unfocus();
+                FocusManager.instance.primaryFocus?.unfocus();
+              },
               minLines: 1,
               maxLines: 3,
               decoration: const InputDecoration(

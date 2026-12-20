@@ -88,6 +88,8 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
 
   late final TextEditingController _labelController;
   late final TextEditingController _optionController;
+  final FocusNode _labelFocusNode = FocusNode();
+  bool _didRequestInitialFocus = false;
 
   late SheetColumnType _type;
   late bool _isSummed;
@@ -126,6 +128,14 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
 
     _labelController.addListener(_onLabelChanged);
     _optionController.addListener(_clearOptionError);
+
+    if (!_isEditing && !_isLocked) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _didRequestInitialFocus) return;
+        _didRequestInitialFocus = true;
+        _labelFocusNode.requestFocus();
+      });
+    }
   }
 
   @override
@@ -134,6 +144,7 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
     _optionController.removeListener(_clearOptionError);
     _labelController.dispose();
     _optionController.dispose();
+    _labelFocusNode.dispose();
     super.dispose();
   }
 
@@ -336,10 +347,14 @@ class _SheetColumnSheetState extends State<_SheetColumnSheet> {
             TextField(
               key: const ValueKey('sheet_column_label_field'),
               controller: _labelController,
+              focusNode: _labelFocusNode,
               enabled: !_isLocked,
-              autofocus: !_isEditing && !_isLocked,
               textCapitalization: TextCapitalization.sentences,
               textInputAction: TextInputAction.done,
+              onSubmitted: (_) {
+                _labelFocusNode.unfocus();
+                FocusManager.instance.primaryFocus?.unfocus();
+              },
               decoration: const InputDecoration(
                 hintText: 'e.g. Receipt, Shirt size, Paid via',
               ),

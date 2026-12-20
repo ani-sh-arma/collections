@@ -1,6 +1,8 @@
 import 'package:collections/core/database/seed.dart' as seed show selfPersonId;
 import 'package:collections/core/domain/domain.dart';
 import 'package:collections/core/models/v2_models.dart';
+import 'package:collections/features/common/date_labels.dart';
+import 'package:collections/features/common/enum_labels.dart';
 
 /// Formats a space's balances, optional pool summary, and suggested transfers
 /// as clean, WhatsApp-ready plain text.
@@ -71,6 +73,84 @@ String formatSpaceBalancesSummary({
       final upiSuffix = upi.isNotEmpty ? ' ($upi)' : '';
       lines.add(
         '- $fromName pays $toName ${fmt(transfer.amountMinor)}$upiSuffix',
+      );
+    }
+  }
+
+  return lines.join('\n');
+}
+
+/// Formats a space's per-transaction payment traces and recorded settlements
+/// as clean plain text for sharing or copying to the clipboard.
+String formatFullPaymentDetailsSummary({
+  required Space space,
+  required List<TransactionTransferTrace> traces,
+  required List<Settlement> settlements,
+  required Map<String, Person> peopleById,
+  String selfPersonId = seed.selfPersonId,
+  bool trimZeroDecimals = true,
+}) {
+  final currency = space.currencyCode;
+  String fmt(int minor) =>
+      Money(minor, currency).format(trimZeroDecimals: trimZeroDecimals);
+  String nameOf(String personId) {
+    final name = peopleById[personId]?.name;
+    if (name != null && name.isNotEmpty) return name;
+    return personId == selfPersonId ? 'You' : 'Member';
+  }
+
+  final lines = <String>[
+    space.title,
+    'Full payment details',
+  ];
+
+  if (traces.isEmpty && settlements.isEmpty) {
+    lines
+      ..add('')
+      ..add('No payment details yet.');
+    return lines.join('\n');
+  }
+
+  for (final trace in traces) {
+    final dateLabel = formatShortDate(trace.occurredAtMs);
+    final payerEntries = trace.paidMinor.entries
+        .where((e) => e.value > 0)
+        .toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    final paidByText = payerEntries.length == 1
+        ? 'Paid by ${nameOf(payerEntries.first.key)}'
+        : payerEntries.isEmpty
+            ? 'Paid by —'
+            : 'Paid by ${payerEntries.map((e) => '${nameOf(e.key)} (${fmt(e.value)})').join(', ')}';
+
+    lines
+      ..add('')
+      ..add('${trace.title} ($dateLabel) — ${fmt(trace.totalAmountMinor)}')
+      ..add(paidByText);
+
+    if (trace.obligations.isEmpty) {
+      lines.add('- No transfer needed (self-paid)');
+    } else {
+      for (final ob in trace.obligations) {
+        lines.add(
+          '- ${nameOf(ob.fromPersonId)} pays ${nameOf(ob.toPersonId)} ${fmt(ob.amountMinor)}',
+        );
+      }
+    }
+  }
+
+  if (settlements.isNotEmpty) {
+    lines
+      ..add('')
+      ..add('Recorded settlements');
+    for (final s in settlements) {
+      final dateLabel = formatShortDate(s.settledAtMs);
+      final note = s.note?.trim() ?? '';
+      final meta = note.isEmpty
+          ? '$dateLabel, ${s.paymentMethod.label}'
+          : '$dateLabel, ${s.paymentMethod.label}, $note';
+      lines.add(
+        '- ${nameOf(s.fromPersonId)} paid ${nameOf(s.toPersonId)} ${fmt(s.amountMinor)} ($meta)',
       );
     }
   }

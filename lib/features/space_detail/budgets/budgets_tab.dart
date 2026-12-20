@@ -5,6 +5,7 @@ import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
+import 'package:collections/features/common/confirm_delete_dialog.dart';
 import 'package:collections/features/common/date_labels.dart';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
@@ -283,6 +284,12 @@ class _BudgetsTabState extends State<BudgetsTab> {
                       : Dismissible(
                           key: ValueKey('budget_${budget.id}'),
                           direction: DismissDirection.endToStart,
+                          confirmDismiss: (_) => showConfirmDeleteDialog(
+                            context,
+                            title: 'Delete budget?',
+                            message:
+                                'Delete the ${category?.name ?? 'overall'} budget?',
+                          ),
                           onDismissed: (_) => _handleDismiss(item),
                           background: Container(
                             alignment: Alignment.centerRight,
@@ -602,6 +609,7 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
   static const _uuid = Uuid();
 
   late final TextEditingController _limitController;
+  late final FocusNode _limitFocusNode;
   late String? _selectedCategoryId;
   late BudgetPeriod _period;
 
@@ -633,10 +641,19 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
       text: existing == null ? '' : _formatInitialAmount(existing.limitMinor),
     );
     _limitController.addListener(_onLimitChanged);
+    _limitFocusNode = FocusNode();
+    if (!_isEditing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _limitFocusNode.canRequestFocus) {
+          _limitFocusNode.requestFocus();
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
+    _limitFocusNode.dispose();
     _limitController.removeListener(_onLimitChanged);
     _limitController.dispose();
     super.dispose();
@@ -862,7 +879,7 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
             const SizedBox(height: AppSpacing.sm),
             TextField(
               controller: _limitController,
-              autofocus: !_isEditing,
+              focusNode: _limitFocusNode,
               keyboardType: TextInputType.text,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) {

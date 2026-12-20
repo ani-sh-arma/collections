@@ -742,6 +742,211 @@ void main() {
         throwsA(isA<SpaceLockedException>()),
       );
     });
+
+    test('watchSpaceBalanceDetails emits reactive atomic snapshot with breakdowns, traces, settlements, and balances', () async {
+      await createPerson('p_alice', 'Alice');
+      await createPerson('p_bob', 'Bob');
+      await createSpace(
+        'sp_det',
+        'Details Space',
+        memberPersonIds: ['p_alice', 'p_bob'],
+      );
+
+      final emissions = <dynamic>[];
+      final sub =
+          settlementRepo.watchSpaceBalanceDetails('sp_det').listen(emissions.add);
+      addTearDown(sub.cancel);
+
+      await pumpEventQueue();
+      expect(emissions, isNotEmpty);
+      expect(emissions.last.directBreakdowns, isEmpty);
+      expect(emissions.last.transactionTraces, isEmpty);
+      expect(emissions.last.settlements, isEmpty);
+      expect(emissions.last.balances, isEmpty);
+
+      // Pool / non-split transaction must be excluded from traces & balances.
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_pool',
+          spaceId: 'sp_det',
+          title: 'Pool In',
+          type: TransactionType.poolIn,
+          amountMinor: 5000,
+          splitMode: SplitMode.none,
+          occurredAtMs: 1700000000500,
+          sync: dummySync,
+        ),
+      );
+
+      // tx_1 (older): Self pays 6000 for Self (2000), Alice (2000), Bob (2000).
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_1',
+          spaceId: 'sp_det',
+          title: 'Dinner',
+          amountMinor: 6000,
+          splitMode: SplitMode.equal,
+          occurredAtMs: 1700000001000,
+          sync: dummySync,
+        ),
+        payments: [
+          TransactionPayment(
+            id: 'pay_1',
+            transactionId: 'tx_1',
+            personId: selfPersonId,
+            amountMinor: 6000,
+            sync: dummySync,
+          ),
+        ],
+        splits: [
+          TransactionSplit(
+            id: 'spl_1s',
+            transactionId: 'tx_1',
+            personId: selfPersonId,
+            shareMinor: 2000,
+            sync: dummySync,
+          ),
+          TransactionSplit(
+            id: 'spl_1a',
+            transactionId: 'tx_1',
+            personId: 'p_alice',
+            shareMinor: 2000,
+            sync: dummySync,
+          ),
+          TransactionSplit(
+            id: 'spl_1b',
+            transactionId: 'tx_1',
+            personId: 'p_bob',
+            shareMinor: 2000,
+            sync: dummySync,
+          ),
+        ],
+      );
+
+      // tx_2 (newer): Alice pays 500 for Self.
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_2',
+          spaceId: 'sp_det',
+          title: 'Coffee',
+          amountMinor: 500,
+          splitMode: SplitMode.exact,
+          occurredAtMs: 1700000002000,
+          sync: dummySync,
+        ),
+        payments: [
+          TransactionPayment(
+            id: 'pay_2',
+            transactionId: 'tx_2',
+            personId: 'p_alice',
+            amountMinor: 500,
+            sync: dummySync,
+          ),
+        ],
+        splits: [
+          TransactionSplit(
+            id: 'spl_2s',
+            transactionId: 'tx_2',
+            personId: selfPersonId,
+            shareMinor: 500,
+            sync: dummySync,
+          ),
+        ],
+      );
+
+      await pumpEventQueue();
+      var details = await settlementRepo.watchSpaceBalanceDetails('sp_det').first;
+      expect(
+        details.transactionTraces.map((t) => t.transactionId).toList(),
+        const ['tx_2', 'tx_1'],
+      );
+      expect(
+        details.directBreakdowns.map((b) => b.transfer).toList(),
+        await settlementRepo.watchDirectTransfers('sp_det').first,
+      );
+      expect(
+        details.balances,
+        await settlementRepo.watchSpaceBalances('sp_det').first,
+      );
+
+      // Record settlements out of chronological order; repo returns newest-first.
+      await settlementRepo.recordSettlement(
+        Settlement(
+          id: 'set_old',
+          spaceId: 'sp_det',
+          fromPersonId: 'p_alice',
+          toPersonId: selfPersonId,
+          amountMinor: 400,
+          note: 'First UPI',
+          settledAtMs: 1700000003000,
+          sync: dummySync,
+        ),
+      );
+      await settlementRepo.recordSettlement(
+        Settlement(
+          id: 'set_new',
+          spaceId: 'sp_det',
+          fromPersonId: 'p_bob',
+          toPersonId: selfPersonId,
+          amountMinor: 2000,
+          note: 'Full paid',
+          settledAtMs: 1700000004000,
+          sync: dummySync,
+        ),
+      );
+
+      await pumpEventQueue();
+      details = emissions.last;
+      expect(
+        details.settlements.map((s) => s.id).toList(),
+        const ['set_new', 'set_old'],
+      );
+      // Bob settled in full so only Alice -> Self remains (2000 - 500 - 400 = 1100).
+      expect(details.directBreakdowns, hasLength(1));
+      final aliceBd = details.directBreakdowns.single;
+      expect(
+        aliceBd.transfer,
+        const DebtTransfer(
+          fromPersonId: 'p_alice',
+          toPersonId: selfPersonId,
+          amountMinor: 1100,
+        ),
+      );
+      expect(aliceBd.grossOwedMinor, 2000);
+      expect(aliceBd.grossOffsetMinor, 500);
+      expect(aliceBd.settlementsPaidByFromMinor, 400);
+      expect(aliceBd.settlementsPaidByToMinor, 0);
+      expect(
+        aliceBd.items.map((i) => (i.sourceId, i.kind, i.signedDeltaMinor)).toList(),
+        const [
+          ('tx_1', DirectContributionKind.expenseOwed, 2000),
+          ('tx_2', DirectContributionKind.expenseOffset, -500),
+          ('set_old', DirectContributionKind.settlementPaid, -400),
+        ],
+      );
+      expect(aliceBd.items.last.note, 'First UPI');
+
+      // Soft-deleting set_new reactively brings Bob back.
+      await settlementRepo.softDeleteSettlement('set_new');
+      await pumpEventQueue();
+      details = emissions.last;
+      expect(details.settlements.map((s) => s.id).toList(), const ['set_old']);
+      expect(
+        details.directBreakdowns.map((b) => b.transfer).toList(),
+        const [
+          DebtTransfer(
+            fromPersonId: 'p_alice',
+            toPersonId: selfPersonId,
+            amountMinor: 1100,
+          ),
+          DebtTransfer(
+            fromPersonId: 'p_bob',
+            toPersonId: selfPersonId,
+            amountMinor: 2000,
+          ),
+        ],
+      );
+    });
   });
 
   group('DriftPlanRepository & DriftBudgetRepository', () {
