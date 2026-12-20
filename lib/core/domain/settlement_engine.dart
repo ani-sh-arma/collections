@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:equatable/equatable.dart';
 
 import 'exceptions.dart';
-import 'split_engine.dart';
 
 /// A directed debt transfer from [fromPersonId] to [toPersonId].
 class DebtTransfer extends Equatable {
@@ -233,38 +232,64 @@ class SettlementEngine {
     }
 
     for (final entry in entries) {
+      var sumPaid = BigInt.zero;
       for (final p in entry.paidMinor.entries) {
         if (p.value < 0) {
           throw const DomainValidationException(
             'Paid amounts cannot be negative.',
           );
         }
+        sumPaid += BigInt.from(p.value);
       }
+      var sumOwed = BigInt.zero;
       for (final o in entry.owedMinor.entries) {
         if (o.value < 0) {
           throw const DomainValidationException(
             'Owed amounts cannot be negative.',
           );
         }
+        sumOwed += BigInt.from(o.value);
+      }
+      if (sumPaid != sumOwed) {
+        throw DomainValidationException(
+          'Entry paid total ($sumPaid) must equal owed total ($sumOwed).',
+        );
+      }
+      if (sumPaid == BigInt.zero) {
+        continue;
       }
 
       final payers = entry.paidMinor.entries.where((e) => e.value > 0).toList()
         ..sort((a, b) => a.key.compareTo(b.key));
-      if (payers.isEmpty) {
-        continue;
-      }
-
-      final payerWeights = payers.map((p) => p.value).toList();
       final debtors = entry.owedMinor.entries.where((e) => e.value > 0).toList()
         ..sort((a, b) => a.key.compareTo(b.key));
 
-      for (final debtor in debtors) {
-        final shares = SplitEngine.distributeByWeights(
-          debtor.value,
-          payerWeights,
-        );
-        for (var i = 0; i < payers.length; i++) {
-          addDebt(debtor.key, payers[i].key, shares[i]);
+      if (payers.length == 1) {
+        final payerKey = payers.first.key;
+        for (final debtor in debtors) {
+          addDebt(debtor.key, payerKey, debtor.value);
+        }
+        continue;
+      }
+      if (debtors.length == 1) {
+        final debtorKey = debtors.first.key;
+        for (final payer in payers) {
+          addDebt(debtorKey, payer.key, payer.value);
+        }
+        continue;
+      }
+
+      final allocation = _controlledRoundBipartite(
+        debtorAmounts: [for (final d in debtors) d.value],
+        payerAmounts: [for (final p in payers) p.value],
+        total: sumPaid,
+      );
+      for (var i = 0; i < debtors.length; i++) {
+        for (var j = 0; j < payers.length; j++) {
+          final amount = allocation[i][j];
+          if (amount > 0) {
+            addDebt(debtors[i].key, payers[j].key, amount);
+          }
         }
       }
     }
@@ -363,5 +388,171 @@ class SettlementEngine {
   ) {
     final amountCmp = b.amount.compareTo(a.amount);
     return amountCmp != 0 ? amountCmp : a.id.compareTo(b.id);
+  }
+
+  /// Computes an integer matrix `A[i][j]` with exact row sums [debtorAmounts]
+  /// and exact column sums [payerAmounts] using 2D bipartite controlled
+  /// rounding around the exact proportional expectation `owed[i] * paid[j] / total`.
+  ///
+  /// Cells with non-zero fractional remainders are eligible for `+1` rounding,
+  /// preferring largest remainders (tie-breaking deterministically by `(i, j)`),
+  /// with augmenting-path adjustment guaranteeing exact conservation of both
+  /// row and column sums.
+  static List<List<int>> _controlledRoundBipartite({
+    required List<int> debtorAmounts,
+    required List<int> payerAmounts,
+    required BigInt total,
+  }) {
+    final m = debtorAmounts.length;
+    final n = payerAmounts.length;
+    final matrix = List<List<int>>.generate(m, (_) => List<int>.filled(n, 0));
+    final rowLeft = List<int>.filled(m, 0);
+    final colLeft = List<int>.filled(n, 0);
+    final colSum = List<int>.filled(n, 0);
+
+    final fractionalEdges = <({int i, int j, BigInt rem})>[];
+    final adj = List<List<int>>.generate(m, (_) => <int>[]);
+
+    for (var i = 0; i < m; i++) {
+      final owedBig = BigInt.from(debtorAmounts[i]);
+      var rowSum = 0;
+      for (var j = 0; j < n; j++) {
+        final numerator = owedBig * BigInt.from(payerAmounts[j]);
+        final floorVal = (numerator ~/ total).toInt();
+        final rem = numerator % total;
+        matrix[i][j] = floorVal;
+        rowSum += floorVal;
+        colSum[j] += floorVal;
+        if (rem > BigInt.zero) {
+          fractionalEdges.add((i: i, j: j, rem: rem));
+        }
+      }
+      rowLeft[i] = debtorAmounts[i] - rowSum;
+    }
+
+    for (var j = 0; j < n; j++) {
+      colLeft[j] = payerAmounts[j] - colSum[j];
+    }
+
+    if (fractionalEdges.isEmpty) {
+      return matrix;
+    }
+
+    // Prefer largest fractional remainder, breaking ties deterministically.
+    fractionalEdges.sort((a, b) {
+      final remCmp = b.rem.compareTo(a.rem);
+      if (remCmp != 0) return remCmp;
+      final iCmp = a.i.compareTo(b.i);
+      return iCmp != 0 ? iCmp : a.j.compareTo(b.j);
+    });
+
+    final chosen = List<List<bool>>.generate(
+      m,
+      (_) => List<bool>.filled(n, false),
+    );
+    for (final edge in fractionalEdges) {
+      adj[edge.i].add(edge.j);
+      if (rowLeft[edge.i] > 0 && colLeft[edge.j] > 0) {
+        chosen[edge.i][edge.j] = true;
+        rowLeft[edge.i]--;
+        colLeft[edge.j]--;
+      }
+    }
+
+    // Augment remaining row/column deficits along alternating paths within the
+    // fractional bipartite graph. By integrity of network flows, a feasible
+    // binary assignment always exists when fractional row/col sums are integer.
+    final colAdj = List<List<int>>.generate(n, (_) => <int>[]);
+    for (var i = 0; i < m; i++) {
+      for (final j in adj[i]) {
+        colAdj[j].add(i);
+      }
+    }
+
+    for (var startRow = 0; startRow < m; startRow++) {
+      while (rowLeft[startRow] > 0) {
+        final found = _augmentBipartiteRounding(
+          startRow: startRow,
+          adj: adj,
+          colAdj: colAdj,
+          chosen: chosen,
+          colLeft: colLeft,
+        );
+        if (!found) {
+          throw const DomainValidationException(
+            'Failed to conserve multi-payer rounding balances.',
+          );
+        }
+        rowLeft[startRow]--;
+      }
+    }
+
+    for (var i = 0; i < m; i++) {
+      for (var j = 0; j < n; j++) {
+        if (chosen[i][j]) {
+          matrix[i][j] += 1;
+        }
+      }
+    }
+
+    return matrix;
+  }
+
+  /// Finds an alternating path from [startRow] to any column `j` with
+  /// `colLeft[j] > 0`, flipping edge selections along the path.
+  static bool _augmentBipartiteRounding({
+    required int startRow,
+    required List<List<int>> adj,
+    required List<List<int>> colAdj,
+    required List<List<bool>> chosen,
+    required List<int> colLeft,
+  }) {
+    final m = adj.length;
+    final n = colAdj.length;
+    final visitedRow = List<bool>.filled(m, false);
+    final visitedCol = List<bool>.filled(n, false);
+    final parentRowForCol = List<int>.filled(n, -1);
+    final parentColForRow = List<int>.filled(m, -1);
+
+    final queue = <int>[startRow];
+    visitedRow[startRow] = true;
+    var targetCol = -1;
+
+    while (queue.isNotEmpty && targetCol == -1) {
+      final row = queue.removeAt(0);
+      for (final col in adj[row]) {
+        if (chosen[row][col] || visitedCol[col]) continue;
+        visitedCol[col] = true;
+        parentRowForCol[col] = row;
+        if (colLeft[col] > 0) {
+          targetCol = col;
+          break;
+        }
+        for (final nextRow in colAdj[col]) {
+          if (!chosen[nextRow][col] || visitedRow[nextRow]) continue;
+          visitedRow[nextRow] = true;
+          parentColForRow[nextRow] = col;
+          queue.add(nextRow);
+        }
+      }
+    }
+
+    if (targetCol == -1) {
+      return false;
+    }
+
+    colLeft[targetCol]--;
+    var col = targetCol;
+    while (true) {
+      final row = parentRowForCol[col];
+      chosen[row][col] = true;
+      final prevCol = parentColForRow[row];
+      if (prevCol == -1) {
+        break;
+      }
+      chosen[row][prevCol] = false;
+      col = prevCol;
+    }
+    return true;
   }
 }

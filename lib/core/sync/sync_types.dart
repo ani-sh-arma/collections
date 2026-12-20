@@ -1,3 +1,4 @@
+import 'package:collections/core/models/model_helpers.dart';
 import 'package:equatable/equatable.dart';
 
 /// Synchronization state of a local record relative to a remote backend.
@@ -177,15 +178,22 @@ class SyncMetadata extends Equatable {
 
   /// Deserializes from a flat camelCase JSON map.
   factory SyncMetadata.fromJson(Map<String, Object?> json) {
+    final createdAt = jsonNullableInt(json, 'createdAt');
+    final updatedAt = jsonNullableInt(json, 'updatedAt');
+    if (createdAt == null || updatedAt == null) {
+      throw const FormatException(
+        'SyncMetadata requires finite numeric createdAt and updatedAt.',
+      );
+    }
     return SyncMetadata(
-      version: (json['version'] as num?)?.toInt() ?? 1,
-      syncStatus: SyncStatus.fromName(json['syncStatus'] as String?),
-      lastSyncedAt: (json['lastSyncedAt'] as num?)?.toInt(),
-      updatedByDeviceId: json['updatedByDeviceId'] as String?,
-      remoteId: json['remoteId'] as String?,
-      deletedAt: (json['deletedAt'] as num?)?.toInt(),
-      createdAt: (json['createdAt'] as num).toInt(),
-      updatedAt: (json['updatedAt'] as num).toInt(),
+      version: jsonInt(json, 'version', 1),
+      syncStatus: SyncStatus.fromName(jsonNullableString(json, 'syncStatus')),
+      lastSyncedAt: jsonNullableInt(json, 'lastSyncedAt'),
+      updatedByDeviceId: jsonNullableString(json, 'updatedByDeviceId'),
+      remoteId: jsonNullableString(json, 'remoteId'),
+      deletedAt: jsonNullableInt(json, 'deletedAt'),
+      createdAt: createdAt,
+      updatedAt: updatedAt,
     );
   }
 

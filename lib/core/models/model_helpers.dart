@@ -27,14 +27,14 @@ String? jsonNullableString(Map<String, Object?> json, String key) {
 int jsonInt(Map<String, Object?> json, String key, [int fallback = 0]) {
   final value = json[key];
   if (value is int) return value;
-  if (value is num) return value.toInt();
+  if (value is num && value.isFinite) return value.toInt();
   return fallback;
 }
 
 int? jsonNullableInt(Map<String, Object?> json, String key) {
   final value = json[key];
   if (value is int) return value;
-  if (value is num) return value.toInt();
+  if (value is num && value.isFinite) return value.toInt();
   return null;
 }
 
@@ -95,7 +95,7 @@ Map<String, int> jsonStringIntMap(Map<String, Object?> json, String key) {
   for (final entry in value.entries) {
     final k = entry.key;
     final v = entry.value;
-    if (k is String && v is num) {
+    if (k is String && v is num && v.isFinite) {
       result[k] = v.toInt();
     }
   }

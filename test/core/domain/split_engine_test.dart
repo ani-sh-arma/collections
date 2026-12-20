@@ -282,5 +282,69 @@ void main() {
       expect(negativeShare.isValid, isFalse);
       expect(negativeShare.allocations[1].shareMinor, -250);
     });
+
+    test('uses BigInt accumulation to prevent silent int64 wraparound', () {
+      const halfMaxPlus = 5000000000000000000;
+
+      // Exact amounts summing past int64 max throw instead of wrapping.
+      expect(
+        () => SplitEngine.allocate(
+          totalMinor: 100,
+          mode: SplitMode.exact,
+          participants: const [
+            SplitParticipantInput(personId: 'a', exactMinor: halfMaxPlus),
+            SplitParticipantInput(personId: 'b', exactMinor: halfMaxPlus),
+          ],
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      // Payments summing past int64 max do NOT wrap around to equal totalMinor.
+      final badLargePayments = SplitEngine.allocate(
+        totalMinor: 100,
+        mode: SplitMode.equal,
+        participants: const [SplitParticipantInput(personId: 'a')],
+        paymentsByPerson: const {'a': halfMaxPlus, 'b': halfMaxPlus},
+      );
+      expect(badLargePayments.isValid, isFalse);
+
+      // Large shares do not wrap negative.
+      final largeShares = SplitEngine.allocate(
+        totalMinor: 1000,
+        mode: SplitMode.shares,
+        participants: const [
+          SplitParticipantInput(personId: 'a', shares: halfMaxPlus),
+          SplitParticipantInput(personId: 'b', shares: halfMaxPlus),
+        ],
+      );
+      expect(largeShares.isValid, isTrue);
+      expect(largeShares.allocations.map((a) => a.shareMinor), [500, 500]);
+
+      // Large adjustments overflow cleanly instead of wrapping.
+      expect(
+        () => SplitEngine.allocate(
+          totalMinor: 100,
+          mode: SplitMode.adjustment,
+          participants: const [
+            SplitParticipantInput(personId: 'a', adjustmentMinor: halfMaxPlus),
+            SplitParticipantInput(personId: 'b', adjustmentMinor: halfMaxPlus),
+          ],
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      // Large percent bps overflow target allocation cleanly instead of wrapping.
+      expect(
+        () => SplitEngine.allocate(
+          totalMinor: 100000,
+          mode: SplitMode.percent,
+          participants: const [
+            SplitParticipantInput(personId: 'a', percentBps: halfMaxPlus),
+            SplitParticipantInput(personId: 'b', percentBps: halfMaxPlus),
+          ],
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+    });
   });
 }

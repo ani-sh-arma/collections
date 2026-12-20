@@ -93,6 +93,17 @@ class SplitEngine {
   const SplitEngine._();
 
   static const int totalPercentBps = 10000;
+  static final BigInt _minInt64 = BigInt.parse('-9223372036854775808');
+  static final BigInt _maxInt64 = BigInt.parse('9223372036854775807');
+
+  static int _toSafeInt(BigInt value, String label) {
+    if (value < _minInt64 || value > _maxInt64) {
+      throw DomainValidationException(
+        '$label overflows 64-bit integer range.',
+      );
+    }
+    return value.toInt();
+  }
 
   /// Distributes [totalMinor] proportionally across [weights] using the
   /// largest-remainder (Hamilton) method with exact [BigInt] arithmetic and
@@ -185,7 +196,7 @@ class SplitEngine {
           error: 'At least one payer is required.',
         );
       }
-      var paymentSum = 0;
+      var paymentSum = BigInt.zero;
       for (final amount in paymentsByPerson.values) {
         if (amount < 0) {
           return SplitResult(
@@ -195,9 +206,9 @@ class SplitEngine {
             error: 'Payment amounts cannot be negative.',
           );
         }
-        paymentSum += amount;
+        paymentSum += BigInt.from(amount);
       }
-      if (paymentSum != totalMinor) {
+      if (paymentSum != BigInt.from(totalMinor)) {
         return SplitResult(
           allocations: const [],
           remainingMinor: totalMinor,
@@ -274,7 +285,7 @@ class SplitEngine {
       );
     }
 
-    var sum = 0;
+    var sum = BigInt.zero;
     var hasNegative = false;
     final allocations = <SplitAllocation>[];
 
@@ -283,7 +294,7 @@ class SplitEngine {
       if (value < 0) {
         hasNegative = true;
       }
-      sum += value;
+      sum += BigInt.from(value);
       allocations.add(
         SplitAllocation(
           personId: p.personId,
@@ -293,7 +304,10 @@ class SplitEngine {
       );
     }
 
-    final remaining = totalMinor - sum;
+    final remaining = _toSafeInt(
+      BigInt.from(totalMinor) - sum,
+      'Remaining exact amount',
+    );
     if (hasNegative) {
       return SplitResult(
         allocations: allocations,
@@ -332,7 +346,10 @@ class SplitEngine {
 
     final bpsList = participants.map((p) => p.percentBps ?? 0).toList();
     final hasNegative = bpsList.any((b) => b < 0);
-    final sumBps = bpsList.fold<int>(0, (a, b) => a + b);
+    final sumBps = bpsList.fold<BigInt>(
+      BigInt.zero,
+      (a, b) => a + BigInt.from(b),
+    );
 
     if (hasNegative) {
       return SplitResult(
@@ -350,7 +367,7 @@ class SplitEngine {
       );
     }
 
-    if (sumBps == totalPercentBps) {
+    if (sumBps == BigInt.from(totalPercentBps)) {
       final distributed = distributeByWeights(totalMinor, bpsList);
       return SplitResult(
         allocations: [
@@ -366,7 +383,7 @@ class SplitEngine {
       );
     }
 
-    if (sumBps == 0) {
+    if (sumBps == BigInt.zero) {
       return SplitResult(
         allocations: [
           for (final p in participants)
@@ -384,12 +401,19 @@ class SplitEngine {
 
     // Compute proportional allocations for the entered percentage total so UI
     // previews remain accurate while flagging remainingMinor != 0.
-    final targetAllocated =
-        ((BigInt.from(totalMinor) * BigInt.from(sumBps)) ~/
-                BigInt.from(totalPercentBps))
-            .toInt();
+    final targetAllocated = _toSafeInt(
+      (BigInt.from(totalMinor) * sumBps) ~/ BigInt.from(totalPercentBps),
+      'Percent allocation',
+    );
     final distributed = distributeByWeights(targetAllocated, bpsList);
-    final allocatedSum = distributed.fold<int>(0, (a, b) => a + b);
+    final allocatedSum = distributed.fold<BigInt>(
+      BigInt.zero,
+      (a, b) => a + BigInt.from(b),
+    );
+    final remaining = _toSafeInt(
+      BigInt.from(totalMinor) - allocatedSum,
+      'Remaining percent amount',
+    );
 
     return SplitResult(
       allocations: [
@@ -400,7 +424,7 @@ class SplitEngine {
             inputValue: participants[i].percentBps,
           ),
       ],
-      remainingMinor: totalMinor - allocatedSum,
+      remainingMinor: remaining,
       isValid: false,
       error: 'Percentages must sum to 100%.',
     );
@@ -421,7 +445,10 @@ class SplitEngine {
 
     final sharesList = participants.map((p) => p.shares ?? 0).toList();
     final hasNegative = sharesList.any((s) => s < 0);
-    final sumShares = sharesList.fold<int>(0, (a, b) => a + b);
+    final sumShares = sharesList.fold<BigInt>(
+      BigInt.zero,
+      (a, b) => a + BigInt.from(b),
+    );
 
     if (hasNegative) {
       return SplitResult(
@@ -439,7 +466,7 @@ class SplitEngine {
       );
     }
 
-    if (sumShares <= 0) {
+    if (sumShares <= BigInt.zero) {
       return SplitResult(
         allocations: [
           for (final p in participants)
@@ -486,8 +513,14 @@ class SplitEngine {
     final adjustments = participants
         .map((p) => p.adjustmentMinor ?? 0)
         .toList();
-    final adjustmentSum = adjustments.fold<int>(0, (a, b) => a + b);
-    final baseTotal = totalMinor - adjustmentSum;
+    final adjustmentSum = adjustments.fold<BigInt>(
+      BigInt.zero,
+      (a, b) => a + BigInt.from(b),
+    );
+    final baseTotal = _toSafeInt(
+      BigInt.from(totalMinor) - adjustmentSum,
+      'Adjusted base total',
+    );
 
     if (baseTotal < 0) {
       return SplitResult(
@@ -513,7 +546,10 @@ class SplitEngine {
     var hasNegativeShare = false;
 
     for (var i = 0; i < participants.length; i++) {
-      final finalShare = equalParts[i] + adjustments[i];
+      final finalShare = _toSafeInt(
+        BigInt.from(equalParts[i]) + BigInt.from(adjustments[i]),
+        'Adjusted share',
+      );
       if (finalShare < 0) {
         hasNegativeShare = true;
       }

@@ -84,6 +84,9 @@ class CurrencyInfo extends Equatable {
   /// generic 2-decimal descriptor if unknown.
   factory CurrencyInfo.of(String code) {
     final upper = code.trim().toUpperCase();
+    if (upper.isEmpty) {
+      return inr;
+    }
     switch (upper) {
       case 'INR':
         return inr;
@@ -119,6 +122,11 @@ class CurrencyInfo extends Equatable {
 
 /// Immutable monetary value stored in integer minor units (e.g. paise, cents).
 class Money extends Equatable implements Comparable<Money> {
+  static const int _intMin = -9223372036854775808;
+  static const double _maxSafeMinorDouble = 9007199254740991.0;
+  static final BigInt _minInt64 = BigInt.parse('-9223372036854775808');
+  static final BigInt _maxInt64 = BigInt.parse('9223372036854775807');
+
   final int amountMinor;
   final String currencyCode;
 
@@ -129,12 +137,30 @@ class Money extends Equatable implements Comparable<Money> {
   /// Creates [Money] from a major-unit value, rounding to the nearest minor
   /// unit using `10^decimalDigits`.
   factory Money.fromMajor(num amount, [String currencyCode = 'INR']) {
+    final normalizedCode = _normalizeCurrencyCode(currencyCode);
+    final info = CurrencyInfo.of(normalizedCode);
+    final scale = _pow10(info.decimalDigits);
+
+    if (amount is int) {
+      final scaledBig = BigInt.from(amount) * BigInt.from(scale);
+      if (scaledBig < _minInt64 || scaledBig > _maxInt64) {
+        throw const DomainValidationException(
+          'Amount overflows 64-bit minor unit range.',
+        );
+      }
+      return Money(scaledBig.toInt(), info.code);
+    }
+
     if (!amount.isFinite) {
       throw const DomainValidationException('Amount must be finite.');
     }
-    final info = CurrencyInfo.of(currencyCode);
-    final scale = _pow10(info.decimalDigits);
-    return Money((amount * scale).round(), info.code);
+    final scaled = amount * scale;
+    if (!scaled.isFinite || scaled.abs() > _maxSafeMinorDouble) {
+      throw const DomainValidationException(
+        'Amount overflows safe minor unit range.',
+      );
+    }
+    return Money(scaled.round(), info.code);
   }
 
   /// Deserializes [Money] from a JSON map.
@@ -151,7 +177,7 @@ class Money extends Equatable implements Comparable<Money> {
         'Invalid currencyCode in Money JSON.',
       );
     }
-    return Money(amountRaw, (currencyRaw as String?) ?? 'INR');
+    return Money(amountRaw, _normalizeCurrencyCode(currencyRaw as String?));
   }
 
   CurrencyInfo get currency => CurrencyInfo.of(currencyCode);
@@ -160,9 +186,23 @@ class Money extends Equatable implements Comparable<Money> {
   bool get isPositive => amountMinor > 0;
   bool get isNegative => amountMinor < 0;
 
-  Money get abs => amountMinor < 0 ? Money(-amountMinor, currencyCode) : this;
+  Money get abs {
+    if (amountMinor == _intMin) {
+      throw const DomainValidationException(
+        'Cannot negate minimum 64-bit integer value.',
+      );
+    }
+    return amountMinor < 0 ? Money(-amountMinor, currencyCode) : this;
+  }
 
-  Money operator -() => Money(-amountMinor, currencyCode);
+  Money operator -() {
+    if (amountMinor == _intMin) {
+      throw const DomainValidationException(
+        'Cannot negate minimum 64-bit integer value.',
+      );
+    }
+    return Money(-amountMinor, currencyCode);
+  }
 
   Money operator +(Money other) {
     _assertSameCurrency(other);
@@ -211,15 +251,32 @@ class Money extends Equatable implements Comparable<Money> {
     bool showSign = false,
   }) {
     final info = CurrencyInfo.of(currencyCode);
-    final effectiveLocale = locale ?? info.defaultLocale;
+    final requestedLocale = locale ?? info.defaultLocale;
+    final effectiveLocale =
+        Intl.verifiedLocale(
+          requestedLocale,
+          NumberFormat.localeExists,
+          onFailure: (_) =>
+              Intl.verifiedLocale(
+                info.defaultLocale,
+                NumberFormat.localeExists,
+                onFailure: (_) => 'en_US',
+              ) ??
+              'en_US',
+        ) ??
+        'en_US';
     final scale = _pow10(info.decimalDigits);
-    final absMinor = amountMinor.abs();
-    final hasFraction = info.decimalDigits > 0 && (absMinor % scale != 0);
+    final absMinorBig = BigInt.from(amountMinor).abs();
+    final scaleBig = BigInt.from(scale);
+    final hasFraction =
+        info.decimalDigits > 0 && (absMinorBig % scaleBig != BigInt.zero);
     final effectiveDigits = (hasFraction || !trimZeroDecimals)
         ? info.decimalDigits
         : 0;
 
-    final num majorValue = info.decimalDigits == 0 ? absMinor : absMinor / scale;
+    final num majorValue = info.decimalDigits == 0
+        ? absMinorBig.toDouble()
+        : (absMinorBig / scaleBig);
     final formatter = NumberFormat.currency(
       locale: effectiveLocale,
       symbol: info.symbol,
@@ -242,11 +299,17 @@ class Money extends Equatable implements Comparable<Money> {
   };
 
   void _assertSameCurrency(Money other) {
-    if (currencyCode.toUpperCase() != other.currencyCode.toUpperCase()) {
+    if (_normalizeCurrencyCode(currencyCode) !=
+        _normalizeCurrencyCode(other.currencyCode)) {
       throw DomainValidationException(
         'Currency mismatch: cannot combine $currencyCode with ${other.currencyCode}.',
       );
     }
+  }
+
+  static String _normalizeCurrencyCode(String? code) {
+    final trimmed = code?.trim().toUpperCase() ?? '';
+    return trimmed.isEmpty ? 'INR' : trimmed;
   }
 
   static int _pow10(int exponent) {
@@ -258,5 +321,8 @@ class Money extends Equatable implements Comparable<Money> {
   }
 
   @override
-  List<Object?> get props => [amountMinor, currencyCode.toUpperCase()];
+  List<Object?> get props => [
+    amountMinor,
+    _normalizeCurrencyCode(currencyCode),
+  ];
 }

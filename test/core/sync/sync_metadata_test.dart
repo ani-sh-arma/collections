@@ -154,6 +154,37 @@ void main() {
       final sparse = SyncMetadata.initial(nowMs: 1234);
       expect(SyncMetadata.fromJson(sparse.toJson()), sparse);
     });
+
+    test('fromJson handles optional wrongly-typed fields safely and rejects missing required timestamps', () {
+      final parsed = SyncMetadata.fromJson({
+        'version': 'bad',
+        'syncStatus': 123,
+        'lastSyncedAt': double.nan,
+        'updatedByDeviceId': 42,
+        'remoteId': true,
+        'deletedAt': double.infinity,
+        'createdAt': 1000,
+        'updatedAt': 2000,
+      });
+
+      expect(parsed.version, 1);
+      expect(parsed.syncStatus, SyncStatus.pending);
+      expect(parsed.lastSyncedAt, isNull);
+      expect(parsed.updatedByDeviceId, isNull);
+      expect(parsed.remoteId, isNull);
+      expect(parsed.deletedAt, isNull);
+      expect(parsed.createdAt, 1000);
+      expect(parsed.updatedAt, 2000);
+
+      expect(
+        () => SyncMetadata.fromJson({'createdAt': null, 'updatedAt': 'oops'}),
+        throwsA(isA<FormatException>()),
+      );
+      expect(
+        () => SyncMetadata.fromJson({'createdAt': double.nan, 'updatedAt': 2000}),
+        throwsA(isA<FormatException>()),
+      );
+    });
   });
 
   group('Sync enums and models', () {

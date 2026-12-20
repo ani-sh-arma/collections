@@ -110,12 +110,13 @@ class Space extends Equatable {
       json['kind'],
       SpaceKind.personal,
     );
+    final rawCurrency = jsonString(json, 'currencyCode', 'INR').trim();
     return Space(
       id: jsonString(json, 'id'),
       title: jsonString(json, 'title'),
       description: jsonString(json, 'description'),
       kind: kind,
-      currencyCode: jsonString(json, 'currencyCode', 'INR'),
+      currencyCode: rawCurrency.isEmpty ? 'INR' : rawCurrency,
       iconKey: jsonString(json, 'iconKey'),
       colorKey: jsonString(json, 'colorKey'),
       targetMinor: jsonNullableInt(json, 'targetMinor'),
