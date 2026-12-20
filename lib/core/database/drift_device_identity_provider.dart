@@ -39,31 +39,41 @@ class DriftDeviceIdentityProvider implements DeviceIdentityProvider {
     });
   }
 
+  /// Clears the in-memory cached device ID so the next call re-reads from DB.
+  void invalidateCache() {
+    _cachedDeviceId = null;
+  }
+
   Future<String> _loadOrCreateDeviceId() async {
     final existing = await (_db.select(_db.syncState)
           ..where((t) => t.key.equals(deviceIdKey)))
         .getSingleOrNull();
-    if (existing != null && existing.value.isNotEmpty) {
+    if (existing != null && existing.value.trim().isNotEmpty) {
       _cachedDeviceId = existing.value;
       return existing.value;
     }
 
     final generated = _uuid.v4();
     final now = DateTime.now().millisecondsSinceEpoch;
-    await _db.into(_db.syncState).insert(
-          SyncStateCompanion.insert(
-            key: deviceIdKey,
-            value: generated,
-            updatedAt: now,
-          ),
-          mode: InsertMode.insertOrIgnore,
-        );
+    final companion = SyncStateCompanion.insert(
+      key: deviceIdKey,
+      value: generated,
+      updatedAt: now,
+    );
+    if (existing != null) {
+      await _db.into(_db.syncState).insertOnConflictUpdate(companion);
+    } else {
+      await _db.into(_db.syncState).insert(
+            companion,
+            mode: InsertMode.insertOrIgnore,
+          );
+    }
 
     final persisted = await (_db.select(_db.syncState)
           ..where((t) => t.key.equals(deviceIdKey)))
         .getSingleOrNull();
     final resolved =
-        (persisted != null && persisted.value.isNotEmpty)
+        (persisted != null && persisted.value.trim().isNotEmpty)
             ? persisted.value
             : generated;
     _cachedDeviceId = resolved;

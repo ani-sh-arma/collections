@@ -1,13 +1,11 @@
 import 'dart:io';
 
-import 'package:collections/core/domain/exceptions.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'indexes.dart';
-import 'migrations/migration_v1_to_v2.dart';
 import 'seed.dart';
 import 'tables/tables.dart';
 
@@ -45,25 +43,6 @@ class AppDatabase extends _$AppDatabase {
         await m.createAll();
         await createDatabaseIndexes(this);
         await seedInitialData(this);
-      },
-      onUpgrade: (Migrator m, int from, int to) async {
-        if (from < 2) {
-          await customStatement('PRAGMA foreign_keys = OFF;');
-          try {
-            await migrateV1ToV2(this, m);
-          } finally {
-            await customStatement('PRAGMA foreign_keys = ON;');
-          }
-
-          final fkViolations =
-              await customSelect('PRAGMA foreign_key_check;').get();
-          if (fkViolations.isNotEmpty) {
-            throw DatabaseInitializationException(
-              'Foreign key integrity check failed after v1->v2 migration '
-              '(${fkViolations.length} violation(s)).',
-            );
-          }
-        }
       },
       beforeOpen: (OpeningDetails details) async {
         await customStatement('PRAGMA foreign_keys = ON;');

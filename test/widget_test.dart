@@ -212,4 +212,25 @@ void main() {
       await drainAndDispose(tester);
     },
   );
+
+  test('GetIt reset invokes AppDatabase dispose callback', () async {
+    await sl.reset();
+
+    var disposed = false;
+    final disposableDb = AppDatabase(NativeDatabase.memory());
+    sl.registerLazySingleton<AppDatabase>(
+      () => disposableDb,
+      dispose: (database) async {
+        disposed = true;
+        await database.close();
+      },
+    );
+
+    // Materialize the lazy singleton before resetting.
+    final row = await sl<AppDatabase>().customSelect('SELECT 1 AS ok').getSingle();
+    expect(row.read<int>('ok'), 1);
+
+    await sl.reset();
+    expect(disposed, isTrue);
+  });
 }
