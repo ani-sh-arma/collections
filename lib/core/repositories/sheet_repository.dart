@@ -48,6 +48,13 @@ abstract interface class SheetRepository {
   /// Updates the payment status of [rowId].
   Future<void> setRowPaymentStatus(String rowId, RowPaymentStatus status);
 
+  /// Recalculates payment statuses for all active rows in [spaceId] based on
+  /// their summed currency columns and optional [perMemberTargetMinor].
+  Future<void> recalculatePaymentStatuses(
+    String spaceId, {
+    int? perMemberTargetMinor,
+  });
+
   /// Links (or unlinks when `null`) a person to [rowId].
   Future<void> linkRowPerson(String rowId, String? personId);
 

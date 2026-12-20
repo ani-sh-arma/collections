@@ -1,5 +1,6 @@
 import 'package:collections/core/database/database.dart';
 import 'package:collections/core/domain/exceptions.dart';
+import 'package:collections/core/models/budget.dart';
 import 'package:collections/core/models/category.dart';
 import 'package:collections/core/models/enums.dart';
 import 'package:collections/core/repositories/category_repository.dart';
@@ -46,12 +47,19 @@ class DriftCategoryRepository implements CategoryRepository {
   @override
   Future<Category> createCategory(Category category) {
     return _db.transaction(() async {
+      final trimmedName = category.name.trim();
+      if (trimmedName.isEmpty) {
+        throw const DomainValidationException('Category name cannot be empty.');
+      }
+
       final now = nowEpochMs();
       final deviceId = await _deviceId.getDeviceId();
       final categoryId = category.id.isEmpty ? _uuid.v4() : category.id;
 
       final created = category.copyWith(
         id: categoryId,
+        name: trimmedName,
+        isSystem: false,
         sync: SyncMetadata.initial(nowMs: now, deviceId: deviceId),
       );
 
@@ -71,11 +79,16 @@ class DriftCategoryRepository implements CategoryRepository {
   Future<Category> updateCategory(Category category) {
     return _db.transaction(() async {
       final existing = await _requireActiveCategoryRow(category.id);
+      final trimmedName = category.name.trim();
+      if (trimmedName.isEmpty) {
+        throw const DomainValidationException('Category name cannot be empty.');
+      }
       final now = nowEpochMs();
       final deviceId = await _deviceId.getDeviceId();
       final current = _categoryFromRow(existing);
 
       final updated = category.copyWith(
+        name: trimmedName,
         isSystem: existing.isSystem,
         sync: current.sync.bump(nowMs: now, deviceId: deviceId),
       );
@@ -122,6 +135,56 @@ class DriftCategoryRepository implements CategoryRepository {
         operation: SyncOperation.delete,
         payload: deleted.toJson(),
       );
+
+      final linkedBudgets = await (_db.select(_db.budgets)
+            ..where(
+              (b) => b.categoryId.equals(categoryId) & b.deletedAt.isNull(),
+            ))
+          .get();
+      for (final row in linkedBudgets) {
+        final budgetSync = syncFromColumns(
+          version: row.version,
+          syncStatus: row.syncStatus,
+          lastSyncedAt: row.lastSyncedAt,
+          updatedByDeviceId: row.updatedByDeviceId,
+          remoteId: row.remoteId,
+          deletedAt: row.deletedAt,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+        ).markDeleted(nowMs: now, deviceId: deviceId);
+        final deletedBudget = Budget(
+          id: row.id,
+          spaceId: row.spaceId,
+          categoryId: row.categoryId,
+          limitMinor: row.limitMinor,
+          period: enumFromName(
+            BudgetPeriod.values,
+            row.period,
+            BudgetPeriod.monthly,
+          ),
+          monthKey: row.monthKey,
+          sync: budgetSync,
+        );
+        await (_db.update(_db.budgets)..where((b) => b.id.equals(row.id)))
+            .write(
+          BudgetsCompanion(
+            version: Value(deletedBudget.sync.version),
+            syncStatus: Value(deletedBudget.sync.syncStatus.name),
+            lastSyncedAt: Value(deletedBudget.sync.lastSyncedAt),
+            updatedByDeviceId: Value(deletedBudget.sync.updatedByDeviceId),
+            remoteId: Value(deletedBudget.sync.remoteId),
+            deletedAt: Value(deletedBudget.sync.deletedAt),
+            createdAt: Value(deletedBudget.sync.createdAt),
+            updatedAt: Value(deletedBudget.sync.updatedAt),
+          ),
+        );
+        await _outbox.enqueue(
+          entityType: SyncEntityType.budget,
+          entityId: deletedBudget.id,
+          operation: SyncOperation.delete,
+          payload: deletedBudget.toJson(),
+        );
+      }
     });
   }
 

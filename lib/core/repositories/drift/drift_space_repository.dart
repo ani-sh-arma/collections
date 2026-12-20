@@ -63,6 +63,34 @@ class DriftSpaceRepository implements SpaceRepository {
   }
 
   @override
+  Future<bool> hasMonetaryData(String spaceId) async {
+    final row = await _db.customSelect(
+      '''
+      SELECT (
+        EXISTS (SELECT 1 FROM transactions WHERE space_id = ?) OR
+        EXISTS (SELECT 1 FROM settlements WHERE space_id = ?) OR
+        EXISTS (SELECT 1 FROM plan_items WHERE space_id = ?) OR
+        EXISTS (SELECT 1 FROM budgets WHERE space_id = ?) OR
+        EXISTS (
+          SELECT 1 FROM sheet_cells sc
+          INNER JOIN sheet_columns col ON col.id = sc.column_id
+          WHERE col.space_id = ?
+            AND (sc.value_minor IS NOT NULL OR sc.value_number IS NOT NULL)
+        )
+      ) AS has_data
+      ''',
+      variables: [
+        Variable.withString(spaceId),
+        Variable.withString(spaceId),
+        Variable.withString(spaceId),
+        Variable.withString(spaceId),
+        Variable.withString(spaceId),
+      ],
+    ).getSingle();
+    return readIntAggregate(row, 'has_data') != 0;
+  }
+
+  @override
   Future<Space> createSpace(
     Space space, {
     List<String> memberPersonIds = const [],
@@ -117,8 +145,29 @@ class DriftSpaceRepository implements SpaceRepository {
         }
       }
 
+      final trimmedTitle = space.title.trim();
+      if (trimmedTitle.isEmpty) {
+        throw const DomainValidationException('Space title cannot be empty.');
+      }
+      if (space.targetMinor != null && space.targetMinor! < 0) {
+        throw const DomainValidationException(
+          'Space target amount cannot be negative.',
+        );
+      }
+      if (space.perMemberTargetMinor != null &&
+          space.perMemberTargetMinor! < 0) {
+        throw const DomainValidationException(
+          'Per-member target amount cannot be negative.',
+        );
+      }
+      final normalizedCurrency = space.currencyCode.trim().toUpperCase();
+      final resolvedCurrency =
+          normalizedCurrency.isEmpty ? 'INR' : normalizedCurrency;
+
       final createdSpace = space.copyWith(
         id: spaceId,
+        title: trimmedTitle,
+        currencyCode: resolvedCurrency,
         sync: SyncMetadata.initial(nowMs: now, deviceId: deviceId),
       );
 
@@ -172,10 +221,49 @@ class DriftSpaceRepository implements SpaceRepository {
   Future<Space> updateSpace(Space space) {
     return _db.transaction(() async {
       final existing = await assertSpaceUnlocked(_db, space.id);
+      final trimmedTitle = space.title.trim();
+      if (trimmedTitle.isEmpty) {
+        throw const DomainValidationException('Space title cannot be empty.');
+      }
+      if (space.targetMinor != null && space.targetMinor! < 0) {
+        throw const DomainValidationException(
+          'Space target amount cannot be negative.',
+        );
+      }
+      if (space.perMemberTargetMinor != null &&
+          space.perMemberTargetMinor! < 0) {
+        throw const DomainValidationException(
+          'Per-member target amount cannot be negative.',
+        );
+      }
+
+      final nextCurrency = space.currencyCode.trim().toUpperCase();
+      final existingCurrency = existing.currencyCode.trim().toUpperCase();
+      final resolvedCurrency =
+          nextCurrency.isEmpty ? existingCurrency : nextCurrency;
+      if (resolvedCurrency != existingCurrency &&
+          await hasMonetaryData(space.id)) {
+        throw const DomainValidationException(
+          'Cannot change currency once a space has recorded amounts.',
+        );
+      }
+      if (existing.isDefaultPersonal && space.kind.name != existing.kind) {
+        throw const DomainValidationException(
+          'Cannot change the kind of the default Personal space.',
+        );
+      }
+      if (existing.isDefaultPersonal && space.isArchived) {
+        throw const DomainValidationException(
+          'Cannot archive the default Personal space.',
+        );
+      }
+
       final now = nowEpochMs();
       final deviceId = await _deviceId.getDeviceId();
 
       final updated = space.copyWith(
+        title: trimmedTitle,
+        currencyCode: resolvedCurrency,
         isDefaultPersonal: existing.isDefaultPersonal,
         sync: _syncFromRow(
           version: existing.version,
@@ -213,10 +301,14 @@ class DriftSpaceRepository implements SpaceRepository {
 
   @override
   Future<void> setArchived(String spaceId, bool archived) {
-    return _mutateActiveSpaceFlags(
-      spaceId,
-      (current) => current.copyWith(isArchived: archived),
-    );
+    return _mutateActiveSpaceFlags(spaceId, (current) {
+      if (current.isDefaultPersonal && archived) {
+        throw const DomainValidationException(
+          'Cannot archive the default Personal space.',
+        );
+      }
+      return current.copyWith(isArchived: archived);
+    });
   }
 
   @override
@@ -301,6 +393,23 @@ class DriftSpaceRepository implements SpaceRepository {
           .getSingleOrNull();
       if (existing == null) {
         throw DomainValidationException('Space not found: $spaceId');
+      }
+      if (existing.deletedAt == null) return;
+
+      if (existing.isDefaultPersonal) {
+        final otherDefault = await (_db.select(_db.spaces)
+              ..where(
+                (t) =>
+                    t.isDefaultPersonal.equals(true) &
+                    t.deletedAt.isNull() &
+                    t.id.equals(spaceId).not(),
+              ))
+            .getSingleOrNull();
+        if (otherDefault != null) {
+          throw const DomainValidationException(
+            'Another active default Personal space already exists.',
+          );
+        }
       }
 
       final now = nowEpochMs();
@@ -467,6 +576,19 @@ class DriftSpaceRepository implements SpaceRepository {
       if (existing == null) {
         return;
       }
+      if (existing.role == MemberRole.owner.name) {
+        throw const DomainValidationException(
+          'Cannot remove the space owner.',
+        );
+      }
+      final person = await (_db.select(_db.people)
+            ..where((p) => p.id.equals(personId)))
+          .getSingleOrNull();
+      if (person != null && person.isSelf) {
+        throw const DomainValidationException(
+          'Cannot remove yourself from a space.',
+        );
+      }
 
       final now = nowEpochMs();
       final deviceId = await _deviceId.getDeviceId();
@@ -521,6 +643,7 @@ class DriftSpaceRepository implements SpaceRepository {
               AND sr.deleted_at IS NULL
               AND col.deleted_at IS NULL
               AND sc.deleted_at IS NULL
+              AND col.type = 'currency'
               AND col.is_summed = 1
           ), 0)
         ) AS total_collected_minor,
@@ -550,6 +673,7 @@ class DriftSpaceRepository implements SpaceRepository {
             INNER JOIN transactions t ON t.id = tp.transaction_id
             WHERE t.space_id = s.id
               AND t.deleted_at IS NULL
+              AND t.type IN ('expense', 'iou')
               AND t.split_mode != 'none'
               AND EXISTS (
                 SELECT 1 FROM transaction_splits ts_chk
@@ -566,6 +690,7 @@ class DriftSpaceRepository implements SpaceRepository {
             INNER JOIN transactions t ON t.id = ts.transaction_id
             WHERE t.space_id = s.id
               AND t.deleted_at IS NULL
+              AND t.type IN ('expense', 'iou')
               AND t.split_mode != 'none'
               AND EXISTS (
                 SELECT 1 FROM transaction_payments tp_chk

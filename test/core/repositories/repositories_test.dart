@@ -1229,4 +1229,592 @@ void main() {
       expect(updatePayload['updatedByDeviceId'], firstId);
     });
   });
+
+  group('Repository integrity & multi-currency guards', () {
+    test('watchCrossSpaceBalances preserves currencyCode and does not cancel across currencies', () async {
+      await createPerson('p_alice', 'Alice');
+      await createPerson('p_bob', 'Bob');
+      await spaceRepo.createSpace(
+        Space(
+          id: 'sp_inr',
+          title: 'India Trip',
+          kind: SpaceKind.split,
+          currencyCode: 'INR',
+          dateMs: 1700000000000,
+          sync: dummySync,
+        ),
+        memberPersonIds: ['p_alice', 'p_bob'],
+      );
+      await spaceRepo.createSpace(
+        Space(
+          id: 'sp_usd',
+          title: 'US Trip',
+          kind: SpaceKind.split,
+          currencyCode: 'USD',
+          dateMs: 1700000000000,
+          sync: dummySync,
+        ),
+        memberPersonIds: ['p_alice'],
+      );
+
+      // INR: Alice owes Self +1000
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_inr_a',
+          spaceId: 'sp_inr',
+          title: 'INR Dinner',
+          currencyCode: 'INR',
+          amountMinor: 2000,
+          splitMode: SplitMode.equal,
+          occurredAtMs: 1700000001000,
+          sync: dummySync,
+        ),
+        payments: [
+          TransactionPayment(
+            id: 'pay_inr_a',
+            transactionId: 'tx_inr_a',
+            personId: selfPersonId,
+            amountMinor: 2000,
+            sync: dummySync,
+          ),
+        ],
+        splits: [
+          TransactionSplit(
+            id: 'spl_inr_a1',
+            transactionId: 'tx_inr_a',
+            personId: selfPersonId,
+            shareMinor: 1000,
+            sync: dummySync,
+          ),
+          TransactionSplit(
+            id: 'spl_inr_a2',
+            transactionId: 'tx_inr_a',
+            personId: 'p_alice',
+            shareMinor: 1000,
+            sync: dummySync,
+          ),
+        ],
+      );
+
+      // USD: Self owes Alice -1000 (would cancel to 0 if summed naively!)
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_usd_a',
+          spaceId: 'sp_usd',
+          title: 'USD Coffee',
+          currencyCode: 'USD',
+          amountMinor: 2000,
+          splitMode: SplitMode.equal,
+          occurredAtMs: 1700000002000,
+          sync: dummySync,
+        ),
+        payments: [
+          TransactionPayment(
+            id: 'pay_usd_a',
+            transactionId: 'tx_usd_a',
+            personId: 'p_alice',
+            amountMinor: 2000,
+            sync: dummySync,
+          ),
+        ],
+        splits: [
+          TransactionSplit(
+            id: 'spl_usd_a1',
+            transactionId: 'tx_usd_a',
+            personId: selfPersonId,
+            shareMinor: 1000,
+            sync: dummySync,
+          ),
+          TransactionSplit(
+            id: 'spl_usd_a2',
+            transactionId: 'tx_usd_a',
+            personId: 'p_alice',
+            shareMinor: 1000,
+            sync: dummySync,
+          ),
+        ],
+      );
+
+      // INR: Bob owes Self +500 (sort weight 500 < Alice's 2000)
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_inr_b',
+          spaceId: 'sp_inr',
+          title: 'INR Cab',
+          currencyCode: 'INR',
+          amountMinor: 1000,
+          splitMode: SplitMode.equal,
+          occurredAtMs: 1700000003000,
+          sync: dummySync,
+        ),
+        payments: [
+          TransactionPayment(
+            id: 'pay_inr_b',
+            transactionId: 'tx_inr_b',
+            personId: selfPersonId,
+            amountMinor: 1000,
+            sync: dummySync,
+          ),
+        ],
+        splits: [
+          TransactionSplit(
+            id: 'spl_inr_b1',
+            transactionId: 'tx_inr_b',
+            personId: selfPersonId,
+            shareMinor: 500,
+            sync: dummySync,
+          ),
+          TransactionSplit(
+            id: 'spl_inr_b2',
+            transactionId: 'tx_inr_b',
+            personId: 'p_bob',
+            shareMinor: 500,
+            sync: dummySync,
+          ),
+        ],
+      );
+
+      final cross = await settlementRepo
+          .watchCrossSpaceBalances(selfPersonId: selfPersonId)
+          .first;
+      expect(cross.map((c) => c.person.id), ['p_alice', 'p_bob']);
+      final alice = cross[0];
+      expect(alice.hasMultipleCurrencies, isTrue);
+      expect(alice.isSettled, isFalse);
+      expect(alice.totalsByCurrencyMinor, {'INR': 1000, 'USD': -1000});
+      expect(alice.breakdown.map((b) => b.currencyCode), ['INR', 'USD']);
+    });
+
+    test('saveTransaction validates splits, currency, planItem space, child ID hijacking, and cascades soft-delete/restore', () async {
+      await createPerson('p_alice', 'Alice');
+      await createSpace('sp_1', 'Space 1', memberPersonIds: ['p_alice']);
+      await createSpace('sp_2', 'Space 2', kind: SpaceKind.plan);
+      await planRepo.savePlanItem(
+        PlanItem(
+          id: 'plan_foreign',
+          spaceId: 'sp_2',
+          title: 'Foreign item',
+          estimatedMinor: 1000,
+          sync: dummySync,
+        ),
+      );
+
+      // Currency mismatch
+      await expectLater(
+        txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_bad_curr',
+            spaceId: 'sp_1',
+            title: 'Wrong Currency',
+            currencyCode: 'USD',
+            amountMinor: 1000,
+            splitMode: SplitMode.none,
+            occurredAtMs: 1700000001000,
+            sync: dummySync,
+          ),
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      // Unbalanced split payments
+      await expectLater(
+        txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_bad_pay',
+            spaceId: 'sp_1',
+            title: 'Unbalanced Pay',
+            amountMinor: 1000,
+            splitMode: SplitMode.exact,
+            occurredAtMs: 1700000001000,
+            sync: dummySync,
+          ),
+          payments: [
+            TransactionPayment(
+              id: 'pay_short',
+              transactionId: 'tx_bad_pay',
+              personId: selfPersonId,
+              amountMinor: 500,
+              sync: dummySync,
+            ),
+          ],
+          splits: [
+            TransactionSplit(
+              id: 'spl_ok',
+              transactionId: 'tx_bad_pay',
+              personId: selfPersonId,
+              shareMinor: 1000,
+              sync: dummySync,
+            ),
+          ],
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      // Cross-space planItemId
+      await expectLater(
+        txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_bad_plan',
+            spaceId: 'sp_1',
+            title: 'Cross-space Plan',
+            amountMinor: 1000,
+            splitMode: SplitMode.none,
+            planItemId: 'plan_foreign',
+            occurredAtMs: 1700000001000,
+            sync: dummySync,
+          ),
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      // Valid split transaction
+      final saved = await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_valid',
+          spaceId: 'sp_1',
+          title: 'Valid Split',
+          amountMinor: 1000,
+          splitMode: SplitMode.equal,
+          occurredAtMs: 1700000001000,
+          sync: dummySync,
+        ),
+        payments: [
+          TransactionPayment(
+            id: 'pay_owned',
+            transactionId: 'tx_valid',
+            personId: selfPersonId,
+            amountMinor: 1000,
+            sync: dummySync,
+          ),
+        ],
+        splits: [
+          TransactionSplit(
+            id: 'spl_owned',
+            transactionId: 'tx_valid',
+            personId: selfPersonId,
+            shareMinor: 1000,
+            sync: dummySync,
+          ),
+        ],
+      );
+      expect(saved.transaction.id, 'tx_valid');
+
+      // Child ID hijacking from another transaction rejected
+      await expectLater(
+        txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_hijack',
+            spaceId: 'sp_1',
+            title: 'Hijack',
+            amountMinor: 1000,
+            splitMode: SplitMode.equal,
+            occurredAtMs: 1700000002000,
+            sync: dummySync,
+          ),
+          payments: [
+            TransactionPayment(
+              id: 'pay_owned',
+              transactionId: 'tx_hijack',
+              personId: selfPersonId,
+              amountMinor: 1000,
+              sync: dummySync,
+            ),
+          ],
+          splits: [
+            TransactionSplit(
+              id: 'spl_new',
+              transactionId: 'tx_hijack',
+              personId: selfPersonId,
+              shareMinor: 1000,
+              sync: dummySync,
+            ),
+          ],
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      // Soft-delete cascades to payments & splits
+      await txRepo.softDeleteTransaction('tx_valid');
+      var payRow = await (db.select(db.transactionPayments)
+            ..where((p) => p.id.equals('pay_owned')))
+          .getSingle();
+      var splRow = await (db.select(db.transactionSplits)
+            ..where((s) => s.id.equals('spl_owned')))
+          .getSingle();
+      expect(payRow.deletedAt, isNotNull);
+      expect(splRow.deletedAt, isNotNull);
+
+      // Restore cascades back to payments & splits
+      await txRepo.restoreTransaction('tx_valid');
+      payRow = await (db.select(db.transactionPayments)
+            ..where((p) => p.id.equals('pay_owned')))
+          .getSingle();
+      splRow = await (db.select(db.transactionSplits)
+            ..where((s) => s.id.equals('spl_owned')))
+          .getSingle();
+      expect(payRow.deletedAt, isNull);
+      expect(splRow.deletedAt, isNull);
+    });
+
+    test('permanentlyDeleteTransaction succeeds on trashed tx when parent space is locked or trashed', () async {
+      await createSpace('sp_perm', 'Perm Space');
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_perm_locked',
+          spaceId: 'sp_perm',
+          title: 'In Locked Space',
+          amountMinor: 500,
+          splitMode: SplitMode.none,
+          occurredAtMs: 1700000001000,
+          sync: dummySync,
+        ),
+      );
+      await txRepo.softDeleteTransaction('tx_perm_locked');
+      await spaceRepo.setLocked('sp_perm', true);
+      await txRepo.permanentlyDeleteTransaction('tx_perm_locked');
+      expect(
+        await (db.select(db.transactions)
+              ..where((t) => t.id.equals('tx_perm_locked')))
+            .getSingleOrNull(),
+        isNull,
+      );
+
+      await spaceRepo.setLocked('sp_perm', false);
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_perm_trashed',
+          spaceId: 'sp_perm',
+          title: 'In Trashed Space',
+          amountMinor: 500,
+          splitMode: SplitMode.none,
+          occurredAtMs: 1700000002000,
+          sync: dummySync,
+        ),
+      );
+      await txRepo.softDeleteTransaction('tx_perm_trashed');
+      await spaceRepo.softDeleteSpace('sp_perm');
+      await txRepo.permanentlyDeleteTransaction('tx_perm_trashed');
+      expect(
+        await (db.select(db.transactions)
+              ..where((t) => t.id.equals('tx_perm_trashed')))
+            .getSingleOrNull(),
+        isNull,
+      );
+    });
+
+    test('updateSpace guards currency change with monetary data and protects default personal space', () async {
+      final personal = (await spaceRepo.getSpaceById(defaultPersonalSpaceId))!;
+      await expectLater(
+        spaceRepo.updateSpace(personal.copyWith(kind: SpaceKind.split)),
+        throwsA(isA<DomainValidationException>()),
+      );
+      await expectLater(
+        spaceRepo.updateSpace(personal.copyWith(isArchived: true)),
+        throwsA(isA<DomainValidationException>()),
+      );
+      await expectLater(
+        spaceRepo.setArchived(defaultPersonalSpaceId, true),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      final sp = await createSpace('sp_curr', 'Currency Space');
+      expect(await spaceRepo.hasMonetaryData(sp.id), isFalse);
+
+      // Currency change allowed when empty
+      final updatedEmpty = await spaceRepo.updateSpace(
+        sp.copyWith(currencyCode: 'USD'),
+      );
+      expect(updatedEmpty.currencyCode, 'USD');
+
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_curr_lock',
+          spaceId: sp.id,
+          title: 'Coffee',
+          currencyCode: 'USD',
+          amountMinor: 400,
+          splitMode: SplitMode.none,
+          occurredAtMs: 1700000001000,
+          sync: dummySync,
+        ),
+      );
+      expect(await spaceRepo.hasMonetaryData(sp.id), isTrue);
+      await expectLater(
+        spaceRepo.updateSpace(updatedEmpty.copyWith(currencyCode: 'EUR')),
+        throwsA(isA<DomainValidationException>()),
+      );
+      // Blank currencyCode preserves existing currency instead of throwing.
+      final preserved = await spaceRepo.updateSpace(
+        updatedEmpty.copyWith(currencyCode: '   '),
+      );
+      expect(preserved.currencyCode, 'USD');
+    });
+
+    test('createSpace validates title and targets and normalizes currencyCode', () async {
+      await expectLater(
+        spaceRepo.createSpace(
+          Space(
+            id: 'sp_blank_title',
+            title: '   ',
+            kind: SpaceKind.split,
+            dateMs: 1700000000000,
+            sync: dummySync,
+          ),
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+      await expectLater(
+        spaceRepo.createSpace(
+          Space(
+            id: 'sp_neg_target',
+            title: 'Bad Target',
+            kind: SpaceKind.split,
+            targetMinor: -100,
+            dateMs: 1700000000000,
+            sync: dummySync,
+          ),
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+      await expectLater(
+        spaceRepo.createSpace(
+          Space(
+            id: 'sp_neg_member_target',
+            title: 'Bad Member Target',
+            kind: SpaceKind.split,
+            perMemberTargetMinor: -50,
+            dateMs: 1700000000000,
+            sync: dummySync,
+          ),
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      final created = await spaceRepo.createSpace(
+        Space(
+          id: 'sp_norm_curr',
+          title: '  Euro Trip  ',
+          kind: SpaceKind.split,
+          currencyCode: ' eur ',
+          dateMs: 1700000000000,
+          sync: dummySync,
+        ),
+      );
+      expect(created.title, 'Euro Trip');
+      expect(created.currencyCode, 'EUR');
+
+      final defaultCurr = await spaceRepo.createSpace(
+        Space(
+          id: 'sp_blank_curr',
+          title: 'Blank Curr',
+          kind: SpaceKind.split,
+          currencyCode: '   ',
+          dateMs: 1700000000000,
+          sync: dummySync,
+        ),
+      );
+      expect(defaultCurr.currencyCode, 'INR');
+    });
+
+    test('updateCategory trims name and rejects blank name', () async {
+      final cat = await categoryRepo.createCategory(
+        Category(
+          id: 'cat_trim_test',
+          name: 'Hobbies',
+          kind: CategoryKind.expense,
+          sync: dummySync,
+        ),
+      );
+
+      await expectLater(
+        categoryRepo.updateCategory(cat.copyWith(name: '   ')),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      final updated = await categoryRepo.updateCategory(
+        cat.copyWith(name: '  Gaming  '),
+      );
+      expect(updated.name, 'Gaming');
+    });
+
+    test('removeMember protects owner and self', () async {
+      await createPerson('p_alice', 'Alice');
+      await createSpace('sp_owner', 'Owner Space', memberPersonIds: ['p_alice']);
+
+      await expectLater(
+        spaceRepo.removeMember('sp_owner', selfPersonId),
+        throwsA(isA<DomainValidationException>()),
+      );
+
+      // Non-owner can still be removed.
+      await spaceRepo.removeMember('sp_owner', 'p_alice');
+      final members = await spaceRepo.watchSpaceMembers('sp_owner').first;
+      expect(members.map((m) => m.id), [selfPersonId]);
+    });
+
+    test('softDeleteCategory cascades soft-delete to linked budgets', () async {
+      final cat = await categoryRepo.createCategory(
+        Category(
+          id: 'cat_custom_cascade',
+          name: 'Pets',
+          kind: CategoryKind.expense,
+          isSystem: true, // forced to false by createCategory
+          sync: dummySync,
+        ),
+      );
+      expect(cat.isSystem, isFalse);
+
+      await budgetRepo.saveBudget(
+        Budget(
+          id: 'b_pets',
+          spaceId: defaultPersonalSpaceId,
+          categoryId: cat.id,
+          limitMinor: 5000,
+          period: BudgetPeriod.total,
+          sync: dummySync,
+        ),
+      );
+
+      await categoryRepo.softDeleteCategory(cat.id);
+      final budgetRow = await (db.select(db.budgets)
+            ..where((b) => b.id.equals('b_pets')))
+          .getSingle();
+      expect(budgetRow.deletedAt, isNotNull);
+    });
+
+    test('recordSettlement rejects missing or deleted people', () async {
+      await createPerson('p_deleted', 'Gone');
+      await createSpace('sp_set_val', 'Set Val', memberPersonIds: ['p_deleted']);
+      await personRepo.softDeletePerson('p_deleted');
+
+      await expectLater(
+        settlementRepo.recordSettlement(
+          Settlement(
+            id: 'set_missing',
+            spaceId: 'sp_set_val',
+            fromPersonId: 'p_nonexistent',
+            toPersonId: selfPersonId,
+            amountMinor: 500,
+            settledAtMs: 1700000001000,
+            sync: dummySync,
+          ),
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+      await expectLater(
+        settlementRepo.recordSettlement(
+          Settlement(
+            id: 'set_deleted',
+            spaceId: 'sp_set_val',
+            fromPersonId: 'p_deleted',
+            toPersonId: selfPersonId,
+            amountMinor: 500,
+            settledAtMs: 1700000001000,
+            sync: dummySync,
+          ),
+        ),
+        throwsA(isA<DomainValidationException>()),
+      );
+    });
+  });
 }

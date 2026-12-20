@@ -158,6 +158,7 @@ class DriftPersonRepository implements PersonRepository {
       if (existing == null) {
         throw DomainValidationException('Person not found: $personId');
       }
+      if (existing.deletedAt == null) return;
 
       if (existing.isSelf && existing.deletedAt != null) {
         final activeSelf = await (_db.select(_db.people)

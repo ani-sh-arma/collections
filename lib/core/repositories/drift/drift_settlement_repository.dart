@@ -8,10 +8,12 @@ import 'package:collections/core/sync/device_identity_provider.dart';
 import 'package:collections/core/sync/sync_outbox_writer.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
 
 /// Drift-backed implementation of [SettlementRepository].
 class DriftSettlementRepository implements SettlementRepository {
   static const int _inClauseChunkSize = 500;
+  static const _uuid = Uuid();
 
   final AppDatabase _db;
   final SyncOutboxWriter _outbox;
@@ -46,9 +48,30 @@ class DriftSettlementRepository implements SettlementRepository {
     return _db.transaction(() async {
       await assertSpaceUnlocked(_db, settlement.spaceId);
 
+      final participantIds = [settlement.fromPersonId, settlement.toPersonId];
+      final foundPeople = await (_db.select(_db.people)
+            ..where(
+              (p) => p.id.isIn(participantIds) & p.deletedAt.isNull(),
+            ))
+          .get();
+      final foundIds = {for (final p in foundPeople) p.id};
+      if (!foundIds.contains(settlement.fromPersonId)) {
+        throw DomainValidationException(
+          'Payer person not found or deleted: ${settlement.fromPersonId}',
+        );
+      }
+      if (!foundIds.contains(settlement.toPersonId)) {
+        throw DomainValidationException(
+          'Recipient person not found or deleted: ${settlement.toPersonId}',
+        );
+      }
+
       final now = nowEpochMs();
       final deviceId = await _deviceId.getDeviceId();
+      final settlementId =
+          settlement.id.isEmpty ? _uuid.v4() : settlement.id;
       final saved = settlement.copyWith(
+        id: settlementId,
         sync: SyncMetadata.initial(nowMs: now, deviceId: deviceId),
       );
 
@@ -205,152 +228,173 @@ class DriftSettlementRepository implements SettlementRepository {
   }
 
   Future<({List<SettlementLedgerEntry> entries, List<SettlementRecordInput> settlements})>
-      _loadSpaceLedger(String spaceId) async {
-    final txRows = await (_db.select(_db.transactions)
-          ..where((t) => t.spaceId.equals(spaceId) & t.deletedAt.isNull()))
-        .get();
-    final settlementRows = await (_db.select(_db.settlements)
-          ..where((s) => s.spaceId.equals(spaceId) & s.deletedAt.isNull()))
-        .get();
+      _loadSpaceLedger(String spaceId) {
+    return _db.transaction(() async {
+      final txRows = await (_db.select(_db.transactions)
+            ..where((t) => t.spaceId.equals(spaceId) & t.deletedAt.isNull()))
+          .get();
+      final settlementRows = await (_db.select(_db.settlements)
+            ..where((s) => s.spaceId.equals(spaceId) & s.deletedAt.isNull()))
+          .get();
 
-    final txIds = txRows.map((t) => t.id).toList();
-    final paymentsByTx = <String, List<TransactionPaymentDbRow>>{};
-    final splitsByTx = <String, List<TransactionSplitDbRow>>{};
+      final txIds = txRows.map((t) => t.id).toList();
+      final paymentsByTx = <String, List<TransactionPaymentDbRow>>{};
+      final splitsByTx = <String, List<TransactionSplitDbRow>>{};
 
-    await _loadPaymentsAndSplits(txIds, paymentsByTx, splitsByTx);
+      await _loadPaymentsAndSplits(txIds, paymentsByTx, splitsByTx);
 
-    final entries = _buildLedgerEntries(txRows, paymentsByTx, splitsByTx);
-    final settlements = [
-      for (final row in settlementRows)
-        SettlementRecordInput(
-          fromPersonId: row.fromPersonId,
-          toPersonId: row.toPersonId,
-          amountMinor: row.amountMinor,
-        ),
-    ];
+      final entries = _buildLedgerEntries(txRows, paymentsByTx, splitsByTx);
+      final settlements = [
+        for (final row in settlementRows)
+          SettlementRecordInput(
+            fromPersonId: row.fromPersonId,
+            toPersonId: row.toPersonId,
+            amountMinor: row.amountMinor,
+          ),
+      ];
 
-    return (entries: entries, settlements: settlements);
+      return (entries: entries, settlements: settlements);
+    });
   }
 
   Future<List<PersonCrossSpaceBalance>> _loadCrossSpaceBalances(
     String selfPersonId,
-  ) async {
-    final spaces = await (_db.select(_db.spaces)
-          ..where((s) => s.deletedAt.isNull()))
-        .get();
-    final otherPeopleRows = await (_db.select(_db.people)
-          ..where(
-            (p) => p.deletedAt.isNull() & p.id.equals(selfPersonId).not(),
-          ))
-        .get();
+  ) {
+    return _db.transaction(() async {
+      final spaces = await (_db.select(_db.spaces)
+            ..where((s) => s.deletedAt.isNull()))
+          .get();
+      final otherPeopleRows = await (_db.select(_db.people)
+            ..where(
+              (p) => p.deletedAt.isNull() & p.id.equals(selfPersonId).not(),
+            ))
+          .get();
 
-    if (otherPeopleRows.isEmpty) return const [];
+      if (otherPeopleRows.isEmpty) return const [];
 
-    final spaceById = {for (final s in spaces) s.id: s};
-    final allTxRows = await (_db.select(_db.transactions)
-          ..where((t) => t.deletedAt.isNull()))
-        .get();
-    final activeTxRows = [
-      for (final tx in allTxRows)
-        if (spaceById.containsKey(tx.spaceId)) tx,
-    ];
+      final spaceById = {for (final s in spaces) s.id: s};
+      final allTxRows = await (_db.select(_db.transactions)
+            ..where((t) => t.deletedAt.isNull()))
+          .get();
+      final activeTxRows = [
+        for (final tx in allTxRows)
+          if (spaceById.containsKey(tx.spaceId)) tx,
+      ];
 
-    final txIds = activeTxRows.map((t) => t.id).toList();
-    final paymentsByTx = <String, List<TransactionPaymentDbRow>>{};
-    final splitsByTx = <String, List<TransactionSplitDbRow>>{};
-    await _loadPaymentsAndSplits(txIds, paymentsByTx, splitsByTx);
+      final txIds = activeTxRows.map((t) => t.id).toList();
+      final paymentsByTx = <String, List<TransactionPaymentDbRow>>{};
+      final splitsByTx = <String, List<TransactionSplitDbRow>>{};
+      await _loadPaymentsAndSplits(txIds, paymentsByTx, splitsByTx);
 
-    final txBySpace = <String, List<TransactionDbRow>>{};
-    for (final tx in activeTxRows) {
-      txBySpace.putIfAbsent(tx.spaceId, () => []).add(tx);
-    }
+      final txBySpace = <String, List<TransactionDbRow>>{};
+      for (final tx in activeTxRows) {
+        txBySpace.putIfAbsent(tx.spaceId, () => []).add(tx);
+      }
 
-    final allSettlementRows = await (_db.select(_db.settlements)
-          ..where((s) => s.deletedAt.isNull()))
-        .get();
-    final settlementsBySpace = <String, List<SettlementRecordInput>>{};
-    for (final s in allSettlementRows) {
-      if (!spaceById.containsKey(s.spaceId)) continue;
-      settlementsBySpace
-          .putIfAbsent(s.spaceId, () => [])
-          .add(
-            SettlementRecordInput(
-              fromPersonId: s.fromPersonId,
-              toPersonId: s.toPersonId,
-              amountMinor: s.amountMinor,
-            ),
-          );
-    }
+      final allSettlementRows = await (_db.select(_db.settlements)
+            ..where((s) => s.deletedAt.isNull()))
+          .get();
+      final settlementsBySpace = <String, List<SettlementRecordInput>>{};
+      for (final s in allSettlementRows) {
+        if (!spaceById.containsKey(s.spaceId)) continue;
+        settlementsBySpace
+            .putIfAbsent(s.spaceId, () => [])
+            .add(
+              SettlementRecordInput(
+                fromPersonId: s.fromPersonId,
+                toPersonId: s.toPersonId,
+                amountMinor: s.amountMinor,
+              ),
+            );
+      }
 
-    final breakdownByPerson = <String, List<PersonSpaceBalance>>{};
-    for (final space in spaces) {
-      final entries = _buildLedgerEntries(
-        txBySpace[space.id] ?? const [],
-        paymentsByTx,
-        splitsByTx,
-      );
-      final spaceSettlements = settlementsBySpace[space.id] ?? const [];
-      if (entries.isEmpty && spaceSettlements.isEmpty) continue;
+      final breakdownByPerson = <String, List<PersonSpaceBalance>>{};
+      for (final space in spaces) {
+        final entries = _buildLedgerEntries(
+          txBySpace[space.id] ?? const [],
+          paymentsByTx,
+          splitsByTx,
+        );
+        final spaceSettlements = settlementsBySpace[space.id] ?? const [];
+        if (entries.isEmpty && spaceSettlements.isEmpty) continue;
 
-      final transfers = SettlementEngine.directPairwise(
-        entries,
-        spaceSettlements,
-      );
-      for (final transfer in transfers) {
-        if (transfer.toPersonId == selfPersonId &&
-            transfer.fromPersonId != selfPersonId) {
-          breakdownByPerson
-              .putIfAbsent(transfer.fromPersonId, () => [])
-              .add(
-                PersonSpaceBalance(
-                  spaceId: space.id,
-                  spaceTitle: space.title,
-                  netMinor: transfer.amountMinor,
-                ),
-              );
-        } else if (transfer.fromPersonId == selfPersonId &&
-            transfer.toPersonId != selfPersonId) {
-          breakdownByPerson
-              .putIfAbsent(transfer.toPersonId, () => [])
-              .add(
-                PersonSpaceBalance(
-                  spaceId: space.id,
-                  spaceTitle: space.title,
-                  netMinor: -transfer.amountMinor,
-                ),
-              );
+        final rawCurrency = space.currencyCode.trim().toUpperCase();
+        final currencyCode = rawCurrency.isEmpty ? 'INR' : rawCurrency;
+
+        final transfers = SettlementEngine.directPairwise(
+          entries,
+          spaceSettlements,
+        );
+        for (final transfer in transfers) {
+          if (transfer.toPersonId == selfPersonId &&
+              transfer.fromPersonId != selfPersonId) {
+            breakdownByPerson
+                .putIfAbsent(transfer.fromPersonId, () => [])
+                .add(
+                  PersonSpaceBalance(
+                    spaceId: space.id,
+                    spaceTitle: space.title,
+                    netMinor: transfer.amountMinor,
+                    currencyCode: currencyCode,
+                  ),
+                );
+          } else if (transfer.fromPersonId == selfPersonId &&
+              transfer.toPersonId != selfPersonId) {
+            breakdownByPerson
+                .putIfAbsent(transfer.toPersonId, () => [])
+                .add(
+                  PersonSpaceBalance(
+                    spaceId: space.id,
+                    spaceTitle: space.title,
+                    netMinor: -transfer.amountMinor,
+                    currencyCode: currencyCode,
+                  ),
+                );
+          }
         }
       }
-    }
 
-    final results = <PersonCrossSpaceBalance>[];
-    for (final personRow in otherPeopleRows) {
-      final person = _personFromRow(personRow);
-      final breakdown = List<PersonSpaceBalance>.from(
-        breakdownByPerson[person.id] ?? const [],
-      )..sort((a, b) {
-          final titleCmp = a.spaceTitle.compareTo(b.spaceTitle);
-          return titleCmp != 0 ? titleCmp : a.spaceId.compareTo(b.spaceId);
-        });
-      final totalNetMinor = breakdown.fold<int>(
-        0,
-        (sum, item) => sum + item.netMinor,
-      );
-      results.add(
-        PersonCrossSpaceBalance(
+      final results = <PersonCrossSpaceBalance>[];
+      for (final personRow in otherPeopleRows) {
+        final person = _personFromRow(personRow);
+        final breakdown = List<PersonSpaceBalance>.from(
+          breakdownByPerson[person.id] ?? const [],
+        )..sort((a, b) {
+            final titleCmp = a.spaceTitle.compareTo(b.spaceTitle);
+            return titleCmp != 0 ? titleCmp : a.spaceId.compareTo(b.spaceId);
+          });
+        final draft = PersonCrossSpaceBalance(
           person: person,
-          totalNetMinor: totalNetMinor,
+          totalNetMinor: 0,
           breakdown: breakdown,
-        ),
-      );
-    }
+        );
+        final totalsByCurrency = draft.totalsByCurrencyMinor;
+        final totalNetMinor = totalsByCurrency.isEmpty
+            ? 0
+            : totalsByCurrency.values.first;
+        results.add(
+          PersonCrossSpaceBalance(
+            person: person,
+            totalNetMinor: totalNetMinor,
+            breakdown: breakdown,
+          ),
+        );
+      }
 
-    results.sort((a, b) {
-      final absCmp = b.totalNetMinor.abs().compareTo(a.totalNetMinor.abs());
-      if (absCmp != 0) return absCmp;
-      return a.person.name.compareTo(b.person.name);
+      int sortWeight(PersonCrossSpaceBalance balance) {
+        return balance.totalsByCurrencyMinor.values.fold<int>(
+          0,
+          (sum, value) => sum + value.abs(),
+        );
+      }
+
+      results.sort((a, b) {
+        final absCmp = sortWeight(b).compareTo(sortWeight(a));
+        if (absCmp != 0) return absCmp;
+        return a.person.name.compareTo(b.person.name);
+      });
+      return results;
     });
-    return results;
   }
 
   Future<void> _loadPaymentsAndSplits(
@@ -391,6 +435,10 @@ class DriftSettlementRepository implements SettlementRepository {
   ) {
     final entries = <SettlementLedgerEntry>[];
     for (final tx in txRows) {
+      if (tx.type != TransactionType.expense.name &&
+          tx.type != TransactionType.iou.name) {
+        continue;
+      }
       if (tx.splitMode == SplitMode.none.name) continue;
       final payments = paymentsByTx[tx.id];
       final splits = splitsByTx[tx.id];

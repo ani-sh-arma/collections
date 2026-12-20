@@ -17,6 +17,11 @@ abstract interface class SpaceRepository {
   /// Fetches an active space by [id], or `null` if missing/deleted.
   Future<Space?> getSpaceById(String id);
 
+  /// Returns `true` if [spaceId] has any recorded monetary data (active or
+  /// trashed transactions, settlements, plan items, budgets, or numeric sheet
+  /// cells).
+  Future<bool> hasMonetaryData(String spaceId);
+
   /// Creates [space] along with owner membership for self and any
   /// [memberPersonIds], enqueuing sync outbox records.
   Future<Space> createSpace(

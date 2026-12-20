@@ -7,10 +7,12 @@ import 'package:collections/core/sync/device_identity_provider.dart';
 import 'package:collections/core/sync/sync_outbox_writer.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
 
 /// Drift-backed implementation of [TransactionRepository].
 class DriftTransactionRepository implements TransactionRepository {
   static const int _inClauseChunkSize = 500;
+  static const _uuid = Uuid();
 
   final AppDatabase _db;
   final SyncOutboxWriter _outbox;
@@ -68,6 +70,10 @@ class DriftTransactionRepository implements TransactionRepository {
           ..where((t) => t.id.equals(id) & t.deletedAt.isNull()))
         .getSingleOrNull();
     if (row == null) return null;
+    final space = await (_db.select(_db.spaces)
+          ..where((s) => s.id.equals(row.spaceId) & s.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (space == null) return null;
     final hydrated = await _hydrateTransactions([row]);
     return hydrated.first;
   }
@@ -99,13 +105,128 @@ class DriftTransactionRepository implements TransactionRepository {
     }
 
     return _db.transaction(() async {
-      await assertSpaceUnlocked(_db, transaction.spaceId);
+      final space = await assertSpaceUnlocked(_db, transaction.spaceId);
+
+      final txCurrency = transaction.currencyCode.trim().toUpperCase();
+      final spaceCurrency = space.currencyCode.trim().toUpperCase();
+      if (txCurrency != spaceCurrency) {
+        throw DomainValidationException(
+          'Transaction currency ($txCurrency) must match space currency ($spaceCurrency).',
+        );
+      }
+
+      final txId = transaction.id.isEmpty ? _uuid.v4() : transaction.id;
+      final normalizedPayments = [
+        for (final p in payments)
+          p.id.isEmpty ? p.copyWith(id: _uuid.v4()) : p,
+      ];
+      final normalizedSplits = [
+        for (final s in splits)
+          s.id.isEmpty ? s.copyWith(id: _uuid.v4()) : s,
+      ];
+
+      if (transaction.splitMode != SplitMode.none) {
+        final expected = BigInt.from(transaction.amountMinor);
+        final paidSum = normalizedPayments.fold<BigInt>(
+          BigInt.zero,
+          (acc, p) => acc + BigInt.from(p.amountMinor),
+        );
+        if (paidSum != expected) {
+          throw DomainValidationException(
+            'Split payments ($paidSum) must equal transaction amount ($expected).',
+          );
+        }
+        final splitSum = normalizedSplits.fold<BigInt>(
+          BigInt.zero,
+          (acc, s) => acc + BigInt.from(s.shareMinor),
+        );
+        if (splitSum != expected) {
+          throw DomainValidationException(
+            'Split shares ($splitSum) must equal transaction amount ($expected).',
+          );
+        }
+      }
 
       final existingTx = await (_db.select(_db.transactions)
-            ..where((t) => t.id.equals(transaction.id)))
+            ..where((t) => t.id.equals(txId)))
           .getSingleOrNull();
       if (existingTx != null && existingTx.spaceId != transaction.spaceId) {
         await assertSpaceUnlocked(_db, existingTx.spaceId);
+      }
+
+      if (transaction.planItemId != null) {
+        final planItem = await (_db.select(_db.planItems)
+              ..where((p) => p.id.equals(transaction.planItemId!)))
+            .getSingleOrNull();
+        if (planItem == null) {
+          throw DomainValidationException(
+            'Plan item not found: ${transaction.planItemId}',
+          );
+        }
+        if (planItem.spaceId != transaction.spaceId) {
+          throw const DomainValidationException(
+            'Plan item must belong to the same space as the transaction.',
+          );
+        }
+        if (planItem.deletedAt != null &&
+            existingTx?.planItemId != transaction.planItemId) {
+          throw DomainValidationException(
+            'Plan item is deleted: ${transaction.planItemId}',
+          );
+        }
+      }
+
+      if (transaction.categoryId != null) {
+        final category = await (_db.select(_db.categories)
+              ..where((c) => c.id.equals(transaction.categoryId!)))
+            .getSingleOrNull();
+        if (category == null) {
+          throw DomainValidationException(
+            'Category not found: ${transaction.categoryId}',
+          );
+        }
+        if (category.deletedAt != null &&
+            existingTx?.categoryId != transaction.categoryId) {
+          throw DomainValidationException(
+            'Category is deleted: ${transaction.categoryId}',
+          );
+        }
+      }
+
+      final referencedPersonIds = <String>{
+        for (final p in normalizedPayments) p.personId,
+        for (final s in normalizedSplits) s.personId,
+      };
+      if (referencedPersonIds.isNotEmpty) {
+        final allowedExistingPersonIds = <String>{};
+        if (existingTx != null) {
+          final existingPayments = await (_db.select(_db.transactionPayments)
+                ..where((p) => p.transactionId.equals(txId)))
+              .get();
+          final existingSplits = await (_db.select(_db.transactionSplits)
+                ..where((s) => s.transactionId.equals(txId)))
+              .get();
+          allowedExistingPersonIds.addAll(
+            existingPayments.map((p) => p.personId),
+          );
+          allowedExistingPersonIds.addAll(
+            existingSplits.map((s) => s.personId),
+          );
+        }
+        final foundPeople = await (_db.select(_db.people)
+              ..where((p) => p.id.isIn(referencedPersonIds.toList())))
+            .get();
+        final peopleById = {for (final p in foundPeople) p.id: p};
+        for (final personId in referencedPersonIds) {
+          final person = peopleById[personId];
+          if (person == null) {
+            throw DomainValidationException('Person not found: $personId');
+          }
+          if (person.deletedAt != null &&
+              !allowedExistingPersonIds.contains(personId)) {
+            throw DomainValidationException('Person is deleted: $personId');
+          }
+        }
       }
 
       final now = nowEpochMs();
@@ -117,7 +238,11 @@ class DriftTransactionRepository implements TransactionRepository {
               .bump(nowMs: now, deviceId: deviceId)
               .copyWith(deletedAt: null);
 
-      final savedTx = transaction.copyWith(sync: txSync);
+      final savedTx = transaction.copyWith(
+        id: txId,
+        currencyCode: txCurrency,
+        sync: txSync,
+      );
       await _db
           .into(_db.transactions)
           .insertOnConflictUpdate(_transactionToCompanion(savedTx));
@@ -130,13 +255,13 @@ class DriftTransactionRepository implements TransactionRepository {
 
       final savedPayments = await _syncPayments(
         transactionId: savedTx.id,
-        payments: payments,
+        payments: normalizedPayments,
         now: now,
         deviceId: deviceId,
       );
       final savedSplits = await _syncSplits(
         transactionId: savedTx.id,
-        splits: splits,
+        splits: normalizedSplits,
         now: now,
         deviceId: deviceId,
       );
@@ -181,6 +306,54 @@ class DriftTransactionRepository implements TransactionRepository {
         operation: SyncOperation.delete,
         payload: deleted.toJson(),
       );
+
+      final activePayments = await (_db.select(_db.transactionPayments)
+            ..where(
+              (p) =>
+                  p.transactionId.equals(transactionId) & p.deletedAt.isNull(),
+            ))
+          .get();
+      for (final p in activePayments) {
+        final deletedPayment = _paymentFromRow(p).copyWith(
+          sync: _syncFromPayment(p).markDeleted(
+            nowMs: now,
+            deviceId: deviceId,
+          ),
+        );
+        await (_db.update(_db.transactionPayments)
+              ..where((row) => row.id.equals(p.id)))
+            .write(_paymentToCompanion(deletedPayment));
+        await _outbox.enqueue(
+          entityType: SyncEntityType.transactionPayment,
+          entityId: deletedPayment.id,
+          operation: SyncOperation.delete,
+          payload: deletedPayment.toJson(),
+        );
+      }
+
+      final activeSplits = await (_db.select(_db.transactionSplits)
+            ..where(
+              (s) =>
+                  s.transactionId.equals(transactionId) & s.deletedAt.isNull(),
+            ))
+          .get();
+      for (final s in activeSplits) {
+        final deletedSplit = _splitFromRow(s).copyWith(
+          sync: _syncFromSplit(s).markDeleted(
+            nowMs: now,
+            deviceId: deviceId,
+          ),
+        );
+        await (_db.update(_db.transactionSplits)
+              ..where((row) => row.id.equals(s.id)))
+            .write(_splitToCompanion(deletedSplit));
+        await _outbox.enqueue(
+          entityType: SyncEntityType.transactionSplit,
+          entityId: deletedSplit.id,
+          operation: SyncOperation.delete,
+          payload: deletedSplit.toJson(),
+        );
+      }
     });
   }
 
@@ -216,6 +389,56 @@ class DriftTransactionRepository implements TransactionRepository {
         operation: SyncOperation.upsert,
         payload: restored.toJson(),
       );
+
+      final deletedPayments = await (_db.select(_db.transactionPayments)
+            ..where(
+              (p) =>
+                  p.transactionId.equals(transactionId) &
+                  p.deletedAt.isNotNull(),
+            ))
+          .get();
+      for (final p in deletedPayments) {
+        final restoredPayment = _paymentFromRow(p).copyWith(
+          sync: _syncFromPayment(p).restore(
+            nowMs: now,
+            deviceId: deviceId,
+          ),
+        );
+        await (_db.update(_db.transactionPayments)
+              ..where((row) => row.id.equals(p.id)))
+            .write(_paymentToCompanion(restoredPayment));
+        await _outbox.enqueue(
+          entityType: SyncEntityType.transactionPayment,
+          entityId: restoredPayment.id,
+          operation: SyncOperation.upsert,
+          payload: restoredPayment.toJson(),
+        );
+      }
+
+      final deletedSplits = await (_db.select(_db.transactionSplits)
+            ..where(
+              (s) =>
+                  s.transactionId.equals(transactionId) &
+                  s.deletedAt.isNotNull(),
+            ))
+          .get();
+      for (final s in deletedSplits) {
+        final restoredSplit = _splitFromRow(s).copyWith(
+          sync: _syncFromSplit(s).restore(
+            nowMs: now,
+            deviceId: deviceId,
+          ),
+        );
+        await (_db.update(_db.transactionSplits)
+              ..where((row) => row.id.equals(s.id)))
+            .write(_splitToCompanion(restoredSplit));
+        await _outbox.enqueue(
+          entityType: SyncEntityType.transactionSplit,
+          entityId: restoredSplit.id,
+          operation: SyncOperation.upsert,
+          payload: restoredSplit.toJson(),
+        );
+      }
     });
   }
 
@@ -227,7 +450,9 @@ class DriftTransactionRepository implements TransactionRepository {
           .getSingleOrNull();
       if (existing == null) return;
 
-      await assertSpaceUnlocked(_db, existing.spaceId);
+      if (existing.deletedAt == null) {
+        await assertSpaceUnlocked(_db, existing.spaceId);
+      }
       final now = nowEpochMs();
       final deviceId = await _deviceId.getDeviceId();
 
@@ -391,7 +616,30 @@ class DriftTransactionRepository implements TransactionRepository {
           ..where((p) => p.transactionId.equals(transactionId)))
         .get();
     final existingById = {for (final row in existingRows) row.id: row};
-    final incomingIds = payments.map((p) => p.id).toSet();
+    final incomingIds = <String>{};
+    for (final payment in payments) {
+      if (!incomingIds.add(payment.id)) {
+        throw DomainValidationException('Duplicate payment id: ${payment.id}');
+      }
+    }
+    final newIds = [
+      for (final id in incomingIds)
+        if (!existingById.containsKey(id)) id,
+    ];
+    if (newIds.isNotEmpty) {
+      final conflicting = await (_db.select(_db.transactionPayments)
+            ..where(
+              (p) =>
+                  p.id.isIn(newIds) &
+                  p.transactionId.equals(transactionId).not(),
+            ))
+          .get();
+      if (conflicting.isNotEmpty) {
+        throw DomainValidationException(
+          'Payment id ${conflicting.first.id} already belongs to another transaction.',
+        );
+      }
+    }
 
     for (final old in existingRows) {
       if (!incomingIds.contains(old.id)) {
@@ -448,7 +696,30 @@ class DriftTransactionRepository implements TransactionRepository {
           ..where((s) => s.transactionId.equals(transactionId)))
         .get();
     final existingById = {for (final row in existingRows) row.id: row};
-    final incomingIds = splits.map((s) => s.id).toSet();
+    final incomingIds = <String>{};
+    for (final split in splits) {
+      if (!incomingIds.add(split.id)) {
+        throw DomainValidationException('Duplicate split id: ${split.id}');
+      }
+    }
+    final newIds = [
+      for (final id in incomingIds)
+        if (!existingById.containsKey(id)) id,
+    ];
+    if (newIds.isNotEmpty) {
+      final conflicting = await (_db.select(_db.transactionSplits)
+            ..where(
+              (s) =>
+                  s.id.isIn(newIds) &
+                  s.transactionId.equals(transactionId).not(),
+            ))
+          .get();
+      if (conflicting.isNotEmpty) {
+        throw DomainValidationException(
+          'Split id ${conflicting.first.id} already belongs to another transaction.',
+        );
+      }
+    }
 
     for (final old in existingRows) {
       if (!incomingIds.contains(old.id)) {
@@ -546,7 +817,7 @@ class DriftTransactionRepository implements TransactionRepository {
         row.paymentMethod,
         PaymentMethod.upi,
       ),
-      splitMode: SplitMode.fromName(row.splitMode),
+      splitMode: SplitMode.fromName(row.splitMode, fallback: SplitMode.none),
       categoryId: row.categoryId,
       planItemId: row.planItemId,
       occurredAtMs: row.occurredAt,

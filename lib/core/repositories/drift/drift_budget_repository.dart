@@ -7,6 +7,7 @@ import 'package:collections/core/sync/device_identity_provider.dart';
 import 'package:collections/core/sync/sync_outbox_writer.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:drift/drift.dart';
+import 'package:uuid/uuid.dart';
 
 /// Drift-backed implementation of [BudgetRepository].
 class DriftBudgetRepository implements BudgetRepository {
@@ -15,8 +16,14 @@ class DriftBudgetRepository implements BudgetRepository {
   final AppDatabase _db;
   final SyncOutboxWriter _outbox;
   final DeviceIdentityProvider _deviceId;
+  final Uuid _uuid;
 
-  DriftBudgetRepository(this._db, this._outbox, this._deviceId);
+  DriftBudgetRepository(
+    this._db,
+    this._outbox,
+    this._deviceId, {
+    Uuid? uuid,
+  }) : _uuid = uuid ?? const Uuid();
 
   @override
   Stream<List<BudgetWithSpent>> watchBudgets(
@@ -27,7 +34,7 @@ class DriftBudgetRepository implements BudgetRepository {
     return _db
         .customSelect(
           'SELECT 1 AS watch_budgets',
-          readsFrom: {_db.budgets, _db.transactions},
+          readsFrom: {_db.budgets, _db.transactions, _db.spaces},
         )
         .watch()
         .asyncMap(
@@ -47,15 +54,62 @@ class DriftBudgetRepository implements BudgetRepository {
         'Budget limit cannot be negative.',
       );
     }
+    if (budget.period == BudgetPeriod.total && budget.monthKey != null) {
+      throw const DomainValidationException(
+        'Total budgets cannot have a monthKey.',
+      );
+    }
+    if (budget.monthKey != null) {
+      _monthBoundsLocal(budget.monthKey!);
+    }
 
     return _db.transaction(() async {
       await assertSpaceUnlocked(_db, budget.spaceId);
 
+      final effectiveId = budget.id.isEmpty ? _uuid.v4() : budget.id;
       final existing = await (_db.select(_db.budgets)
-            ..where((b) => b.id.equals(budget.id)))
+            ..where((b) => b.id.equals(effectiveId)))
           .getSingleOrNull();
       if (existing != null && existing.spaceId != budget.spaceId) {
         await assertSpaceUnlocked(_db, existing.spaceId);
+      }
+
+      if (budget.categoryId != null &&
+          budget.categoryId != existing?.categoryId) {
+        final category = await (_db.select(_db.categories)
+              ..where(
+                (c) => c.id.equals(budget.categoryId!) & c.deletedAt.isNull(),
+              ))
+            .getSingleOrNull();
+        if (category == null) {
+          throw DomainValidationException(
+            'Category not found: ${budget.categoryId}',
+          );
+        }
+      }
+
+      final duplicate = await (_db.select(_db.budgets)
+            ..where((b) {
+              Expression<bool> expr = b.spaceId.equals(budget.spaceId) &
+                  b.period.equals(budget.period.name) &
+                  b.deletedAt.isNull() &
+                  b.id.isNotIn([effectiveId]);
+              expr = expr &
+                  (budget.categoryId == null
+                      ? b.categoryId.isNull()
+                      : b.categoryId.equals(budget.categoryId!));
+              expr = expr &
+                  (budget.monthKey == null
+                      ? b.monthKey.isNull()
+                      : b.monthKey.equals(budget.monthKey!));
+              return expr;
+            })
+            ..limit(1))
+          .getSingleOrNull();
+      if (duplicate != null) {
+        throw const DomainValidationException(
+          'A budget for this category and period already exists.',
+        );
       }
 
       final now = nowEpochMs();
@@ -66,7 +120,7 @@ class DriftBudgetRepository implements BudgetRepository {
               .bump(nowMs: now, deviceId: deviceId)
               .copyWith(deletedAt: null);
 
-      final saved = budget.copyWith(sync: sync);
+      final saved = budget.copyWith(id: effectiveId, sync: sync);
       await _db
           .into(_db.budgets)
           .insertOnConflictUpdate(_budgetToCompanion(saved));
@@ -134,16 +188,33 @@ class DriftBudgetRepository implements BudgetRepository {
         .get();
     if (budgetRows.isEmpty) return const [];
 
+    final space = await (_db.select(_db.spaces)
+          ..where((s) => s.id.equals(spaceId) & s.deletedAt.isNull()))
+        .getSingleOrNull();
+    if (space == null) return const [];
+
+    final hasTotalBudget = budgetRows.any(
+      (b) => b.period == BudgetPeriod.total.name,
+    );
+
     final expenseRows = await (_db.select(_db.transactions)
-          ..where(
-            (t) =>
-                t.spaceId.equals(spaceId) &
+          ..where((t) {
+            Expression<bool> expr = t.spaceId.equals(spaceId) &
                 t.deletedAt.isNull() &
+                t.currencyCode.upper().equals(
+                  space.currencyCode.trim().toUpperCase(),
+                ) &
                 t.type.isIn([
                   TransactionType.expense.name,
                   TransactionType.poolOut.name,
-                ]),
-          ))
+                ]);
+            if (!hasTotalBudget) {
+              expr = expr &
+                  t.occurredAt.isBiggerOrEqualValue(monthStartMs) &
+                  t.occurredAt.isSmallerThanValue(monthEndMs);
+            }
+            return expr;
+          }))
         .get();
 
     var totalAllCategories = 0;
