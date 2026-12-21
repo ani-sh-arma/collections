@@ -11,7 +11,7 @@ import 'package:collections/core/repositories/drift/drift_sheet_repository.dart'
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
 import 'package:collections/core/sync/sync_types.dart';
-import 'package:drift/drift.dart' show Value;
+import 'package:drift/drift.dart' show BooleanExpressionOperators, Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -263,6 +263,89 @@ void main() {
       expect(updated.rows[0].paymentStatus, RowPaymentStatus.unpaid);
       expect(updated.rows[1].paymentStatus, RowPaymentStatus.paid);
       expect(updated.rows[2].paymentStatus, RowPaymentStatus.paid);
+    });
+
+    test('updateSpace recalculates sheet row payment statuses when perMemberTargetMinor changes', () async {
+      final targetSpace = await spaceRepo.updateSpace(
+        space.copyWith(perMemberTargetMinor: 10000),
+      );
+      await sheetRepo.createDefaultColumnsAndRows(targetSpace.id, rowCount: 1);
+      final sheet = await sheetRepo.watchSheet(targetSpace.id).first;
+      final amountCol = sheet.columns.firstWhere((c) => c.key == 'amount');
+      final row = sheet.rows.single;
+
+      await sheetRepo.upsertCell(
+        rowId: row.id,
+        columnId: amountCol.id,
+        valueMinor: 10000,
+      );
+      await sheetRepo.recalculatePaymentStatuses(
+        targetSpace.id,
+        perMemberTargetMinor: 10000,
+      );
+
+      var totals = await sheetRepo.getSheetTotals(targetSpace.id);
+      expect(totals.paidCount, 1);
+      expect(totals.partialCount, 0);
+
+      // Clear outbox so we can assert the upsert produced by updateSpace.
+      await db.delete(db.syncOutbox).go();
+
+      // Raising target to ₹200 makes ₹100 partial without SheetCubit mounted.
+      final raised = await spaceRepo.updateSpace(
+        targetSpace.copyWith(perMemberTargetMinor: 20000),
+      );
+      var updatedSheet = await sheetRepo.watchSheet(targetSpace.id).first;
+      expect(updatedSheet.rows.single.paymentStatus, RowPaymentStatus.partial);
+      totals = await sheetRepo.getSheetTotals(targetSpace.id);
+      expect(totals.paidCount, 0);
+      expect(totals.partialCount, 1);
+
+      var outboxRows = await (db.select(db.syncOutbox)
+            ..where(
+              (o) =>
+                  o.entityType.equals(SyncEntityType.sheetRow.name) &
+                  o.entityId.equals(row.id) &
+                  o.operation.equals(SyncOperation.upsert.name),
+            ))
+          .get();
+      expect(outboxRows, hasLength(1));
+
+      // Lowering target back to ₹100 makes ₹100 paid again.
+      final lowered = await spaceRepo.updateSpace(
+        raised.copyWith(perMemberTargetMinor: 10000),
+      );
+      updatedSheet = await sheetRepo.watchSheet(targetSpace.id).first;
+      expect(updatedSheet.rows.single.paymentStatus, RowPaymentStatus.paid);
+      totals = await sheetRepo.getSheetTotals(targetSpace.id);
+      expect(totals.paidCount, 1);
+      expect(totals.partialCount, 0);
+
+      // Raising target to ₹200 then clearing to null recalculates back to paid.
+      final raisedAgain = await spaceRepo.updateSpace(
+        lowered.copyWith(perMemberTargetMinor: 20000),
+      );
+      updatedSheet = await sheetRepo.watchSheet(targetSpace.id).first;
+      expect(updatedSheet.rows.single.paymentStatus, RowPaymentStatus.partial);
+
+      await spaceRepo.updateSpace(
+        raisedAgain.copyWith(perMemberTargetMinor: null),
+      );
+      updatedSheet = await sheetRepo.watchSheet(targetSpace.id).first;
+      expect(updatedSheet.rows.single.paymentStatus, RowPaymentStatus.paid);
+      totals = await sheetRepo.getSheetTotals(targetSpace.id);
+      expect(totals.paidCount, 1);
+      expect(totals.partialCount, 0);
+
+      outboxRows = await (db.select(db.syncOutbox)
+            ..where(
+              (o) =>
+                  o.entityType.equals(SyncEntityType.sheetRow.name) &
+                  o.entityId.equals(row.id) &
+                  o.operation.equals(SyncOperation.upsert.name),
+            ))
+          .get();
+      expect(outboxRows, hasLength(4));
     });
 
     test('reorderColumns and reorderRows keep partial lists contiguous', () async {
