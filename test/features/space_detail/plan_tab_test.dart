@@ -685,5 +685,43 @@ void main() {
         await disposeWidgetTree(tester);
       },
     );
+
+    testWidgets(
+      'shows per-person estimate on multi-member space and advances status by tapping status pill',
+      (tester) async {
+        await seedPlanItem(
+          id: 'tap_status_item',
+          title: 'Hotel stay',
+          estimatedMinor: 1000000, // ₹10,000 -> ₹5,000/person across 2 members
+          status: PlanItemStatus.planned,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            PlanTab(
+              space: planSpace,
+              categoriesById: categoriesById,
+              peopleById: {self.id: self, friend.id: friend},
+              members: [self, friend],
+              planRepo: planRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Hotel stay'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('~₹5,000 / person (2 members)'), findsOneWidget);
+
+        await tester.tap(find.text('Planned'));
+        await pumpUntilFound(tester, find.text('Booked'));
+        await tester.pumpAndSettle();
+
+        final items = await planRepo.watchPlanItems(planSpace.id).first;
+        expect(items.single.item.status, PlanItemStatus.booked);
+
+        await disposeWidgetTree(tester);
+      },
+    );
   });
 }

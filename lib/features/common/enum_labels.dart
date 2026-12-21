@@ -40,6 +40,18 @@ extension SpaceModuleLabelX on SpaceModule {
         SpaceModule.budgets => 'Budgets',
         SpaceModule.insights => 'Insights',
       };
+
+  String get description => switch (this) {
+        SpaceModule.activity => 'Log expenses, income, and pool entries',
+        SpaceModule.balances =>
+          'Who owes whom, simplified settlements & member shares',
+        SpaceModule.sheet =>
+          'Chanda & upfront pool collection table (feeds Pool fund)',
+        SpaceModule.plan =>
+          'Pre-trip/event checklist with estimates vs actual spend',
+        SpaceModule.budgets => 'Overall or per-category spending caps',
+        SpaceModule.insights => 'Category breakdown & spending trend charts',
+      };
 }
 
 extension PaymentMethodLabelX on PaymentMethod {
