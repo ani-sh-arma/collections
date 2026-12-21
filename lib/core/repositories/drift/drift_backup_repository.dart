@@ -23,8 +23,6 @@ class DriftBackupRepository implements BackupRepository {
   final AppDatabase _db;
   final DeviceIdentityProvider _deviceId;
   final ConflictResolver _conflictResolver;
-  // Reserved for future sync outbox integration during backup imports.
-  // ignore: unused_field
   final SyncOutboxWriter _outboxWriter;
   final Uuid _uuid;
 
@@ -678,6 +676,9 @@ class DriftBackupRepository implements BackupRepository {
               );
         }
 
+        final recalcFullSpaceIds = <String>{};
+        final spacesWithLocalTargetWinning = <String>{};
+        final recalcRowIds = <String>{};
         final spaceIdMap = <String, String>{};
         final importedEffectiveSpaces = <Space>[];
         for (final space in snapshot.spaces) {
@@ -778,7 +779,15 @@ class DriftBackupRepository implements BackupRepository {
                   continue;
                 }
               } else if (!incomingWins) {
+                if (existing.perMemberTargetMinor !=
+                    effectiveSpace.perMemberTargetMinor) {
+                  spacesWithLocalTargetWinning.add(existing.id);
+                }
                 continue;
+              }
+              if (existing.perMemberTargetMinor !=
+                  effectiveSpace.perMemberTargetMinor) {
+                recalcFullSpaceIds.add(effectiveSpace.id);
               }
             }
           }
@@ -1145,6 +1154,40 @@ class DriftBackupRepository implements BackupRepository {
                 )) {
               continue;
             }
+            final isIncomingSummedCurrency =
+                remapped.type == SheetColumnType.currency &&
+                remapped.isSummed &&
+                remapped.sync.deletedAt == null;
+            if (existing == null) {
+              if (isIncomingSummedCurrency) {
+                final hasLocalRow =
+                    await (_db.select(_db.sheetRows)
+                          ..where(
+                            (t) =>
+                                t.spaceId.equals(remapped.spaceId) &
+                                t.deletedAt.isNull(),
+                          )
+                          ..limit(1))
+                        .getSingleOrNull();
+                if (hasLocalRow != null) {
+                  recalcFullSpaceIds.add(remapped.spaceId);
+                }
+              }
+            } else {
+              final wasExistingSummedCurrency =
+                  existing.type == SheetColumnType.currency.name &&
+                  existing.isSummed &&
+                  existing.deletedAt == null;
+              final sumRelevantChanged =
+                  existing.type != remapped.type.name ||
+                  existing.isSummed != remapped.isSummed ||
+                  (existing.deletedAt == null) !=
+                      (remapped.sync.deletedAt == null);
+              if (sumRelevantChanged &&
+                  (wasExistingSummedCurrency || isIncomingSummedCurrency)) {
+                recalcFullSpaceIds.add(remapped.spaceId);
+              }
+            }
           }
           await _db
               .into(_db.sheetColumns)
@@ -1152,6 +1195,8 @@ class DriftBackupRepository implements BackupRepository {
         }
 
         // 12. SheetRows
+        final insertedNewRowIds = <String>{};
+        final mergedExistingRowIds = <String>{};
         for (final row in snapshot.sheetRows) {
           final remapped = row.copyWith(
             spaceId: remapSpaceId(row.spaceId),
@@ -1177,6 +1222,14 @@ class DriftBackupRepository implements BackupRepository {
                 )) {
               continue;
             }
+            if (existing == null) {
+              insertedNewRowIds.add(remapped.id);
+            } else {
+              mergedExistingRowIds.add(remapped.id);
+            }
+            if (spacesWithLocalTargetWinning.contains(remapped.spaceId)) {
+              recalcRowIds.add(remapped.id);
+            }
           }
           await _db
               .into(_db.sheetRows)
@@ -1184,8 +1237,99 @@ class DriftBackupRepository implements BackupRepository {
         }
 
         // 13. SheetCells (handle UNIQUE(row_id, column_id) cleanly & LWW)
+        final candidateColIdsByRowId = <String, Set<String>>{};
+        final candidateColIds = <String>{};
         for (final cell in snapshot.sheetCells) {
-          await _upsertSheetCell(cell, mode: mode);
+          final wroteCell = await _upsertSheetCell(cell, mode: mode);
+          if (mode == BackupImportMode.merge) {
+            final isPreExistingRow = !insertedNewRowIds.contains(cell.rowId);
+            final shouldCheck =
+                (wroteCell && isPreExistingRow) ||
+                (!wroteCell && mergedExistingRowIds.contains(cell.rowId));
+            if (shouldCheck) {
+              candidateColIdsByRowId
+                  .putIfAbsent(cell.rowId, () => <String>{})
+                  .add(cell.columnId);
+              candidateColIds.add(cell.columnId);
+            }
+          }
+        }
+
+        if (mode == BackupImportMode.merge && candidateColIds.isNotEmpty) {
+          final candidateCols = await _queryByIds(
+            _db.sheetColumns,
+            (t) => t.id,
+            candidateColIds,
+            extraWhere:
+                (t) =>
+                    t.deletedAt.isNull() &
+                    t.type.equals(SheetColumnType.currency.name) &
+                    t.isSummed.equals(true),
+          );
+          final activeSummedColIds = {for (final col in candidateCols) col.id};
+          if (activeSummedColIds.isNotEmpty) {
+            for (final entry in candidateColIdsByRowId.entries) {
+              if (entry.value.any(activeSummedColIds.contains)) {
+                recalcRowIds.add(entry.key);
+              }
+            }
+          }
+        }
+
+        if (mode == BackupImportMode.merge &&
+            (recalcFullSpaceIds.isNotEmpty || recalcRowIds.isNotEmpty)) {
+          final deviceId = await _deviceId.getDeviceId();
+          for (final spaceId in recalcFullSpaceIds) {
+            final spaceRow =
+                await (_db.select(_db.spaces)
+                      ..where(
+                        (t) => t.id.equals(spaceId) & t.deletedAt.isNull(),
+                      ))
+                    .getSingleOrNull();
+            if (spaceRow == null) continue;
+            await recalculateSheetRowPaymentStatusesInTx(
+              _db,
+              outbox: _outboxWriter,
+              spaceId: spaceId,
+              perMemberTargetMinor: spaceRow.perMemberTargetMinor,
+              nowMs: now,
+              deviceId: deviceId,
+            );
+          }
+
+          if (recalcRowIds.isNotEmpty) {
+            final rowsToRecalc = await _queryByIds(
+              _db.sheetRows,
+              (t) => t.id,
+              recalcRowIds,
+              extraWhere: (t) => t.deletedAt.isNull(),
+            );
+            final rowIdsBySpaceId = <String, Set<String>>{};
+            for (final row in rowsToRecalc) {
+              if (recalcFullSpaceIds.contains(row.spaceId)) continue;
+              rowIdsBySpaceId
+                  .putIfAbsent(row.spaceId, () => <String>{})
+                  .add(row.id);
+            }
+            for (final entry in rowIdsBySpaceId.entries) {
+              final spaceRow =
+                  await (_db.select(_db.spaces)
+                        ..where(
+                          (t) => t.id.equals(entry.key) & t.deletedAt.isNull(),
+                        ))
+                      .getSingleOrNull();
+              if (spaceRow == null) continue;
+              await recalculateSheetRowPaymentStatusesInTx(
+                _db,
+                outbox: _outboxWriter,
+                spaceId: entry.key,
+                perMemberTargetMinor: spaceRow.perMemberTargetMinor,
+                nowMs: now,
+                deviceId: deviceId,
+                onlyRowIds: entry.value,
+              );
+            }
+          }
         }
 
         final fkViolations =
@@ -1519,7 +1663,7 @@ class DriftBackupRepository implements BackupRepository {
         .insertOnConflictUpdate(_spaceMemberToCompanion(member));
   }
 
-  Future<void> _upsertSheetCell(
+  Future<bool> _upsertSheetCell(
     SheetCell cell, {
     required BackupImportMode mode,
   }) async {
@@ -1544,7 +1688,7 @@ class DriftBackupRepository implements BackupRepository {
             existingCreatedAt: existingByPair.createdAt,
             existingUpdatedAt: existingByPair.updatedAt,
           )) {
-        return;
+        return false;
       }
       await (_db.update(_db.sheetCells)
             ..where((t) => t.id.equals(existingByPair.id)))
@@ -1564,7 +1708,7 @@ class DriftBackupRepository implements BackupRepository {
               updatedAt: Value(cell.sync.updatedAt),
             ),
           );
-      return;
+      return true;
     }
 
     if (mode == BackupImportMode.merge) {
@@ -1585,13 +1729,14 @@ class DriftBackupRepository implements BackupRepository {
             existingCreatedAt: existingById.createdAt,
             existingUpdatedAt: existingById.updatedAt,
           )) {
-        return;
+        return false;
       }
     }
 
     await _db
         .into(_db.sheetCells)
         .insertOnConflictUpdate(_cellToCompanion(cell));
+    return true;
   }
 
   // ---- Row -> Domain mappers ----
