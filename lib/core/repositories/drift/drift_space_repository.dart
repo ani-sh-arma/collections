@@ -287,6 +287,17 @@ class DriftSpaceRepository implements SpaceRepository {
         payload: updated.toJson(),
       );
 
+      if (existing.perMemberTargetMinor != updated.perMemberTargetMinor) {
+        await recalculateSheetRowPaymentStatusesInTx(
+          _db,
+          outbox: _outbox,
+          spaceId: updated.id,
+          perMemberTargetMinor: updated.perMemberTargetMinor,
+          nowMs: now,
+          deviceId: deviceId,
+        );
+      }
+
       return updated;
     });
   }

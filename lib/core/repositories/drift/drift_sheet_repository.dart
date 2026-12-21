@@ -867,110 +867,16 @@ class DriftSheetRepository implements SheetRepository {
   }) async {
     await _db.transaction(() async {
       await assertSpaceUnlocked(_db, spaceId);
-
-      final rowRows = await (_db.select(_db.sheetRows)
-            ..where((r) => r.spaceId.equals(spaceId) & r.deletedAt.isNull()))
-          .get();
-      if (rowRows.isEmpty) return;
-
-      final summedColumnRows = await (_db.select(_db.sheetColumns)
-            ..where(
-              (c) =>
-                  c.spaceId.equals(spaceId) &
-                  c.deletedAt.isNull() &
-                  c.type.equals(SheetColumnType.currency.name) &
-                  c.isSummed.equals(true),
-            ))
-          .get();
-      final summedColumnIds = {for (final col in summedColumnRows) col.id};
-
-      final totalsByRowId = <String, int>{};
-      if (summedColumnIds.isNotEmpty) {
-        final cellRows = await (_db.select(_db.sheetCells).join([
-          innerJoin(
-            _db.sheetRows,
-            _db.sheetRows.id.equalsExp(_db.sheetCells.rowId),
-          ),
-          innerJoin(
-            _db.sheetColumns,
-            _db.sheetColumns.id.equalsExp(_db.sheetCells.columnId),
-          ),
-        ])
-              ..where(
-                _db.sheetRows.spaceId.equals(spaceId) &
-                    _db.sheetRows.deletedAt.isNull() &
-                    _db.sheetColumns.deletedAt.isNull() &
-                    _db.sheetColumns.type.equals(SheetColumnType.currency.name) &
-                    _db.sheetColumns.isSummed.equals(true) &
-                    _db.sheetCells.deletedAt.isNull(),
-              ))
-            .get();
-
-        for (final joined in cellRows) {
-          final cell = joined.readTable(_db.sheetCells);
-          totalsByRowId[cell.rowId] =
-              (totalsByRowId[cell.rowId] ?? 0) + (cell.valueMinor ?? 0);
-        }
-      }
-
       final now = nowEpochMs();
       final deviceId = await _deviceId.getDeviceId();
-      final updatedRows = <SheetRow>[];
-
-      for (final rowRow in rowRows) {
-        final rowTotalMinor = totalsByRowId[rowRow.id] ?? 0;
-        final RowPaymentStatus nextStatus;
-        if (perMemberTargetMinor != null && perMemberTargetMinor > 0) {
-          if (rowTotalMinor <= 0) {
-            nextStatus = RowPaymentStatus.unpaid;
-          } else if (rowTotalMinor >= perMemberTargetMinor) {
-            nextStatus = RowPaymentStatus.paid;
-          } else {
-            nextStatus = RowPaymentStatus.partial;
-          }
-        } else {
-          nextStatus = rowTotalMinor > 0
-              ? RowPaymentStatus.paid
-              : RowPaymentStatus.unpaid;
-        }
-
-        final existing = _rowFromRow(rowRow);
-        if (existing.paymentStatus != nextStatus) {
-          updatedRows.add(
-            existing.copyWith(
-              paymentStatus: nextStatus,
-              sync: existing.sync.bump(nowMs: now, deviceId: deviceId),
-            ),
-          );
-        }
-      }
-
-      if (updatedRows.isEmpty) return;
-
-      await _db.batch((batch) {
-        for (final row in updatedRows) {
-          batch.update(
-            _db.sheetRows,
-            SheetRowsCompanion(
-              paymentStatus: Value(row.paymentStatus.name),
-              version: Value(row.sync.version),
-              syncStatus: Value(row.sync.syncStatus.name),
-              updatedByDeviceId: Value(row.sync.updatedByDeviceId),
-              updatedAt: Value(row.sync.updatedAt),
-            ),
-            where: (t) => t.id.equals(row.id),
-          );
-        }
-      });
-
-      for (final row in updatedRows) {
-        await _outbox.enqueue(
-          entityType: SyncEntityType.sheetRow,
-          entityId: row.id,
-          operation: SyncOperation.upsert,
-          payload: row.toJson(),
-        );
-      }
+      await recalculateSheetRowPaymentStatusesInTx(
+        _db,
+        outbox: _outbox,
+        spaceId: spaceId,
+        perMemberTargetMinor: perMemberTargetMinor,
+        nowMs: now,
+        deviceId: deviceId,
+      );
     });
   }
 
