@@ -676,6 +676,92 @@ void main() {
         await disposeWidgetTree(tester);
       },
     );
+
+    testWidgets(
+      'shows Member expenses section and navigates to PersonSpaceExpensesPage on tap',
+      (tester) async {
+        // Alice share ₹300, Bob share ₹700, paid by Bob (₹1,000 total).
+        final sync = SyncMetadata.initial(nowMs: nowMs);
+        await txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_member_exp_1',
+            spaceId: tripSpace.id,
+            title: 'Beach shack dinner',
+            type: TransactionType.expense,
+            amountMinor: 100000,
+            currencyCode: 'INR',
+            paymentMethod: PaymentMethod.upi,
+            splitMode: SplitMode.exact,
+            occurredAtMs: nowMs,
+            sync: sync,
+          ),
+          payments: [
+            TransactionPayment(
+              id: 'tx_member_exp_1_pay',
+              transactionId: 'tx_member_exp_1',
+              personId: bob.id,
+              amountMinor: 100000,
+              sync: sync,
+            ),
+          ],
+          splits: [
+            TransactionSplit(
+              id: 'tx_member_exp_1_split_a',
+              transactionId: 'tx_member_exp_1',
+              personId: alice.id,
+              shareMinor: 30000,
+              inputValue: 30000,
+              sync: sync,
+            ),
+            TransactionSplit(
+              id: 'tx_member_exp_1_split_b',
+              transactionId: 'tx_member_exp_1',
+              personId: bob.id,
+              shareMinor: 70000,
+              inputValue: 70000,
+              sync: sync,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            BalancesTab(
+              space: tripSpace,
+              peopleById: peopleById,
+              settlementRepo: settlementRepo,
+              transactionRepo: txRepo,
+              selfPersonId: selfPersonId,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Member expenses'));
+        await tester.pumpAndSettle();
+
+        final aliceTile = find.byKey(Key('member_expense_tile_${alice.id}'));
+        final bobTile = find.byKey(Key('member_expense_tile_${bob.id}'));
+        await tester.ensureVisible(aliceTile);
+        await tester.pumpAndSettle();
+
+        expect(aliceTile, findsOneWidget);
+        expect(bobTile, findsOneWidget);
+        expect(find.text('1 expense • Paid ₹1,000'), findsOneWidget);
+        expect(find.text('1 expense'), findsOneWidget);
+
+        await tester.tap(aliceTile);
+        await pumpUntilFound(tester, find.byType(PersonSpaceExpensesPage));
+        await pumpUntilFound(tester, find.text('Beach shack dinner'));
+        await tester.pumpAndSettle();
+
+        expect(find.text("Alice's expenses"), findsOneWidget);
+        expect(find.text('Beach shack dinner'), findsOneWidget);
+        expect(find.text('Share (30%)'), findsOneWidget);
+        expect(find.text('Paid by Bob'), findsOneWidget);
+
+        await disposeWidgetTree(tester);
+      },
+    );
   });
 }
 
