@@ -1363,4 +1363,64 @@ void main() {
       },
     );
   });
+
+  group('BudgetsTab context-aware trip mode', () {
+    testWidgets(
+      'hides month switcher on split space without monthly budgets and defaults new budget to Total',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final tripSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_trip_budget_ctx',
+            title: 'Spiti Trip',
+            kind: SpaceKind.split,
+            currencyCode: 'INR',
+            dateMs: now,
+            enabledModules: {
+              SpaceModule.activity,
+              SpaceModule.balances,
+              SpaceModule.budgets,
+            },
+            sync: SyncMetadata.initial(nowMs: now),
+          ),
+          memberPersonIds: [selfPersonId],
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: BudgetsTab(
+                space: tripSpace,
+                categoriesById: const {},
+                budgetRepo: budgetRepo,
+              ),
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('No budgets yet'));
+        await tester.pumpAndSettle();
+
+        expect(find.byTooltip('Previous month'), findsNothing);
+        expect(find.byTooltip('Next month'), findsNothing);
+        expect(
+          find.text(
+            'Set an overall or per-category spending cap for this space.',
+          ),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Add budget'));
+        await pumpUntilFound(tester, find.text('Limit amount'));
+        await tester.pumpAndSettle();
+
+        final segmented = tester.widget<SlidingSegmentedControl<BudgetPeriod>>(
+          find.byType(SlidingSegmentedControl<BudgetPeriod>),
+        );
+        expect(segmented.selected, BudgetPeriod.total);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+  });
 }

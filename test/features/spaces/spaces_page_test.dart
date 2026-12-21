@@ -559,5 +559,38 @@ void main() {
 
       await disposeWidgetTree(tester);
     });
+
+    testWidgets('shows module descriptions and Recommended badges for space kind',
+        (tester) async {
+      await tester.pumpWidget(
+        wrap(
+          CreateSpaceSheet(
+            spaceRepository: spaceRepo,
+            personRepository: personRepo,
+            sheetRepository: sheetRepo,
+            preferencesRepository: prefsRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const Key('module_toggle_sheet')),
+      );
+      await tester.pumpAndSettle();
+
+      // Default kind is Split -> Activity & Balances are Recommended (2 badges).
+      expect(find.text('Recommended'), findsNWidgets(2));
+      expect(
+        find.text('Chanda & upfront pool collection table (feeds Pool fund)'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Pre-trip/event checklist with estimates vs actual spend'),
+        findsOneWidget,
+      );
+
+      await disposeWidgetTree(tester);
+    });
   });
 }

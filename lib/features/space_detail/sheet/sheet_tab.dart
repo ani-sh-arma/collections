@@ -400,7 +400,7 @@ class _SheetTabState extends State<SheetTab> with WidgetsBindingObserver {
                           ? (widget.space.isArchived
                               ? 'This space is archived and has no sheet rows.'
                               : 'This space is locked and has no sheet rows.')
-                          : 'Create the default columns to start tracking entries.',
+                          : 'Track Chanda or upfront group pool contributions in a custom table. Collected totals sync automatically to this space\'s Pool fund.',
                       actionLabel: _isReadOnly
                           ? null
                           : 'Create default sheet',
