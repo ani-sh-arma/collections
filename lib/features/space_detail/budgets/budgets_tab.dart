@@ -198,24 +198,30 @@ class _BudgetsTabState extends State<BudgetsTab> {
     final visible = _budgets
         .where((item) => !_dismissedIds.contains(item.budget.id))
         .toList(growable: false);
+    final isPersonal = widget.space.kind == SpaceKind.personal;
+    final showMonthSwitcher = isPersonal ||
+        visible.any((item) => item.budget.period == BudgetPeriod.monthly);
 
     return CustomScrollView(
       slivers: [
-        SliverPadding(
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.lg,
-            AppSpacing.md,
-            AppSpacing.lg,
-            AppSpacing.sm,
-          ),
-          sliver: SliverToBoxAdapter(
-            child: _MonthSwitcher(
-              monthKey: _monthKey,
-              onPrevious: () => _shiftMonth(-1),
-              onNext: () => _shiftMonth(1),
+        if (showMonthSwitcher)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.md,
+              AppSpacing.lg,
+              AppSpacing.sm,
             ),
-          ),
-        ),
+            sliver: SliverToBoxAdapter(
+              child: _MonthSwitcher(
+                monthKey: _monthKey,
+                onPrevious: () => _shiftMonth(-1),
+                onNext: () => _shiftMonth(1),
+              ),
+            ),
+          )
+        else
+          const SliverToBoxAdapter(child: SizedBox(height: AppSpacing.md)),
         if (_loading)
           SliverFillRemaining(
             hasScrollBody: false,
@@ -249,7 +255,9 @@ class _BudgetsTabState extends State<BudgetsTab> {
               title: 'No budgets yet',
               message: _isReadOnly
                   ? 'This space has no budgets set.'
-                  : 'Set a monthly or total limit to track your spending.',
+                  : (isPersonal
+                      ? 'Set a monthly or total limit to track your spending.'
+                      : 'Set an overall or per-category spending cap for this space.'),
               actionLabel: _isReadOnly ? null : 'Add budget',
               onAction: _isReadOnly ? null : () => _openForm(),
             ),
@@ -636,7 +644,10 @@ class _BudgetFormSheetState extends State<_BudgetFormSheet> {
     super.initState();
     final existing = widget.existing;
     _selectedCategoryId = existing?.categoryId;
-    _period = existing?.period ?? BudgetPeriod.monthly;
+    _period = existing?.period ??
+        (widget.space.kind == SpaceKind.personal
+            ? BudgetPeriod.monthly
+            : BudgetPeriod.total);
     _limitController = TextEditingController(
       text: existing == null ? '' : _formatInitialAmount(existing.limitMinor),
     );

@@ -606,21 +606,38 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
             _SectionLabel(label: 'Modules'),
             const SizedBox(height: AppSpacing.xs),
             Text(
-              'Keep at least one module turned on.',
+              'Turn on only the tabs you need for this space. Keep at least one enabled.',
               style: textTheme.bodySmall?.copyWith(color: palette.inkMuted),
             ),
             const SizedBox(height: AppSpacing.sm),
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
-              children: [
-                for (final module in SpaceModule.values)
-                  FilterChip(
-                    label: Text(module.label),
-                    selected: _enabledModules.contains(module),
-                    onSelected: (_) => _toggleModule(module),
-                  ),
-              ],
+            Material(
+              color: palette.surface,
+              clipBehavior: Clip.antiAlias,
+              shape: RoundedRectangleBorder(
+                borderRadius: AppRadii.mdBorder,
+                side: BorderSide(color: palette.hairline),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < SpaceModule.values.length; i++) ...[
+                    _ModuleToggleRow(
+                      module: SpaceModule.values[i],
+                      enabled: _enabledModules.contains(SpaceModule.values[i]),
+                      recommended:
+                          _kind.defaultModules.contains(SpaceModule.values[i]),
+                      canDisable: _enabledModules.length > 1 ||
+                          !_enabledModules.contains(SpaceModule.values[i]),
+                      onToggle: () {
+                        AppHaptics.selection();
+                        _toggleModule(SpaceModule.values[i]);
+                      },
+                    ),
+                    if (i < SpaceModule.values.length - 1)
+                      Divider(height: 1, color: palette.hairline),
+                  ],
+                ],
+              ),
             ),
             if (showMembers) ...[
               const SizedBox(height: AppSpacing.lg),
@@ -890,6 +907,97 @@ class _ColorSwatch extends StatelessWidget {
                 ? Icon(Icons.check_rounded, size: 18, color: iconColor)
                 : null,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModuleToggleRow extends StatelessWidget {
+  final SpaceModule module;
+  final bool enabled;
+  final bool recommended;
+  final bool canDisable;
+  final VoidCallback onToggle;
+
+  const _ModuleToggleRow({
+    required this.module,
+    required this.enabled,
+    required this.recommended,
+    required this.canDisable,
+    required this.onToggle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final textTheme = Theme.of(context).textTheme;
+
+    return InkWell(
+      key: Key('module_toggle_${module.name}'),
+      onTap: canDisable ? onToggle : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: AppSpacing.sm + 2,
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          module.label,
+                          style: textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: palette.inkPrimary,
+                          ),
+                        ),
+                      ),
+                      if (recommended) ...[
+                        const SizedBox(width: AppSpacing.xs + 2),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.accentSubtle,
+                            borderRadius: AppRadii.smBorder,
+                          ),
+                          child: Text(
+                            'Recommended',
+                            style: textTheme.labelSmall?.copyWith(
+                              color: palette.accent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    module.description,
+                    style: textTheme.bodySmall?.copyWith(
+                      color: palette.inkSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Checkbox(
+              value: enabled,
+              onChanged: canDisable ? (_) => onToggle() : null,
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
         ),
       ),
     );

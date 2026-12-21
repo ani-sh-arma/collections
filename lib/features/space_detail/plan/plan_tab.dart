@@ -390,6 +390,7 @@ class _PlanTabState extends State<PlanTab> {
           child: _PlanSummaryCard(
             space: widget.space,
             items: active,
+            memberCount: widget.members.length,
             trimZeroDecimals: widget.trimZeroDecimals,
             onCopySummary: active.isEmpty ? null : () => _copySummary(active),
           ),
@@ -437,7 +438,6 @@ class _PlanTabState extends State<PlanTab> {
     if (active.isEmpty) {
       return CustomScrollView(
         slivers: [
-          SliverToBoxAdapter(child: header),
           SliverFillRemaining(
             hasScrollBody: false,
             child: EmptyStateView(
@@ -445,7 +445,7 @@ class _PlanTabState extends State<PlanTab> {
               title: 'No plan items yet',
               message: _isReadOnly
                   ? 'This space has no plan items.'
-                  : 'Add planned items to estimate costs and track actual spend.',
+                  : 'Estimate upcoming costs like stay, travel, or venue, assign owners, and log actual expenses in one tap.',
               actionLabel: _isReadOnly ? null : 'Add plan item',
               onAction: _isReadOnly ? null : () => _openItemSheet(),
             ),
@@ -493,6 +493,10 @@ class _PlanTabState extends State<PlanTab> {
         canReorder: canReorder,
         reorderIndex: index,
         onTap: () => _openItemSheet(existingEntry: entry),
+        onAdvanceStatus: (!_isReadOnly && nextStatus != null)
+            ? () => unawaited(_advanceStatus(item, nextStatus))
+            : null,
+        nextStatus: nextStatus,
         onRecordExpense: (!_isReadOnly &&
                 item.status != PlanItemStatus.cancelled &&
                 widget.onRecordExpense != null)
@@ -604,12 +608,14 @@ class _PlanTabState extends State<PlanTab> {
 class _PlanSummaryCard extends StatelessWidget {
   final Space space;
   final List<PlanItemWithActual> items;
+  final int memberCount;
   final bool trimZeroDecimals;
   final VoidCallback? onCopySummary;
 
   const _PlanSummaryCard({
     required this.space,
     required this.items,
+    this.memberCount = 0,
     required this.trimZeroDecimals,
     required this.onCopySummary,
   });
@@ -718,6 +724,16 @@ class _PlanSummaryCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: AppSpacing.sm),
+            if (memberCount > 1 && totalEstimatedMinor > 0) ...[
+              Text(
+                '~${Money((totalEstimatedMinor / memberCount).round(), space.currencyCode).format(trimZeroDecimals: trimZeroDecimals)} / person ($memberCount members)',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: palette.accent,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+            ],
             Row(
               children: [
                 Expanded(
@@ -859,6 +875,8 @@ class _PlanItemCard extends StatelessWidget {
   final bool canReorder;
   final int reorderIndex;
   final VoidCallback onTap;
+  final VoidCallback? onAdvanceStatus;
+  final PlanItemStatus? nextStatus;
   final ValueChanged<bool>? onRecordExpense;
 
   const _PlanItemCard({
@@ -872,6 +890,8 @@ class _PlanItemCard extends StatelessWidget {
     required this.canReorder,
     required this.reorderIndex,
     required this.onTap,
+    this.onAdvanceStatus,
+    this.nextStatus,
     this.onRecordExpense,
   });
 
@@ -950,7 +970,11 @@ class _PlanItemCard extends StatelessWidget {
                               runSpacing: AppSpacing.xs,
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                _StatusPill(status: item.status),
+                                _StatusPill(
+                                  status: item.status,
+                                  nextStatus: nextStatus,
+                                  onAdvance: onAdvanceStatus,
+                                ),
                                 if (owner != null)
                                   Row(
                                     mainAxisSize: MainAxisSize.min,
@@ -1157,8 +1181,14 @@ class _InlineAmount extends StatelessWidget {
 
 class _StatusPill extends StatelessWidget {
   final PlanItemStatus status;
+  final PlanItemStatus? nextStatus;
+  final VoidCallback? onAdvance;
 
-  const _StatusPill({required this.status});
+  const _StatusPill({
+    required this.status,
+    this.nextStatus,
+    this.onAdvance,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1171,7 +1201,7 @@ class _StatusPill extends StatelessWidget {
       PlanItemStatus.cancelled => (palette.inkMuted, palette.surfaceRaised),
     };
 
-    return Container(
+    final pill = Container(
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.sm,
         vertical: 2,
@@ -1180,12 +1210,34 @@ class _StatusPill extends StatelessWidget {
         color: bg,
         borderRadius: AppRadii.pillBorder,
       ),
-      child: Text(
-        planItemStatusLabel(status),
-        style: theme.textTheme.labelSmall?.copyWith(
-          color: fg,
-          fontWeight: FontWeight.w600,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            planItemStatusLabel(status),
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: fg,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (onAdvance != null && nextStatus != null) ...[
+            const SizedBox(width: 2),
+            Icon(Icons.arrow_forward_rounded, size: 11, color: fg),
+          ],
+        ],
+      ),
+    );
+
+    if (onAdvance == null || nextStatus == null) {
+      return pill;
+    }
+
+    return Tooltip(
+      message: 'Mark ${planItemStatusLabel(nextStatus!).toLowerCase()}',
+      child: InkWell(
+        onTap: onAdvance,
+        borderRadius: AppRadii.pillBorder,
+        child: pill,
       ),
     );
   }
