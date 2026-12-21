@@ -777,6 +777,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
       SpaceModule.balances => BalancesTab(
           space: space,
           peopleById: _peopleById,
+          categoriesById: _categoriesById,
           settlementRepo: _settlementRepo,
           transactionRepo: _transactionRepo,
           selfPersonId: _selfPersonId,
