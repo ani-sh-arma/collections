@@ -2033,5 +2033,336 @@ void main() {
         );
       },
     );
+
+    test(
+      'b00ae31d: re-merging unchanged backup preserves manual paymentStatus and row version',
+      () async {
+        final space = Space(
+          id: 'space_b00ae31d',
+          title: 'Manual Re-merge',
+          kind: SpaceKind.split,
+          currencyCode: 'INR',
+          perMemberTargetMinor: null,
+          dateMs: fixedNow,
+          enabledModules: const {SpaceModule.sheet},
+          sync: meta(updatedAt: fixedNow),
+        );
+        final amountCol = SheetColumn(
+          id: 'col_b00ae31d_amount',
+          spaceId: space.id,
+          key: 'amount',
+          label: 'Paid',
+          type: SheetColumnType.currency,
+          position: 0,
+          isFixed: true,
+          isSummed: true,
+          sync: meta(updatedAt: fixedNow),
+        );
+        final row = SheetRow(
+          id: 'row_b00ae31d_1',
+          spaceId: space.id,
+          position: 0,
+          paymentStatus: RowPaymentStatus.partial,
+          sync: SyncMetadata(
+            version: 2,
+            syncStatus: SyncStatus.pending,
+            updatedByDeviceId: 'device_local',
+            createdAt: fixedNow,
+            updatedAt: fixedNow + 1000,
+          ),
+        );
+        final cell = SheetCell(
+          id: 'cell_b00ae31d_1',
+          rowId: row.id,
+          columnId: amountCol.id,
+          valueMinor: 20000, // ₹200 with no target
+          sync: meta(updatedAt: fixedNow),
+        );
+
+        await repo.importSnapshot(
+          ExportSnapshot(
+            exportedAtMs: fixedNow + 1000,
+            spaces: [space],
+            sheetColumns: [amountCol],
+            sheetRows: [row],
+            sheetCells: [cell],
+          ),
+          mode: BackupImportMode.replaceAll,
+        );
+
+        final snapshot = await repo.exportSnapshot();
+        final beforeRow = snapshot.sheetRows.singleWhere((r) => r.id == row.id);
+        expect(beforeRow.paymentStatus, RowPaymentStatus.partial);
+        expect(beforeRow.sync.version, 2);
+
+        // Merge the exact unchanged snapshot back into the same DB.
+        await repo.importSnapshot(snapshot, mode: BackupImportMode.merge);
+
+        final after = await repo.exportSnapshot(spaceIds: [space.id]);
+        final afterRow = after.sheetRows.singleWhere((r) => r.id == row.id);
+        expect(afterRow.paymentStatus, RowPaymentStatus.partial);
+        expect(afterRow.sync.version, beforeRow.sync.version);
+      },
+    );
+
+    test(
+      '38955663: winning incoming row with no cell reconciles against local-only payment cell',
+      () async {
+        final space = Space(
+          id: 'space_38955663',
+          title: 'Dues',
+          kind: SpaceKind.split,
+          currencyCode: 'INR',
+          perMemberTargetMinor: 10000, // ₹100
+          dateMs: fixedNow,
+          enabledModules: const {SpaceModule.sheet},
+          sync: meta(updatedAt: fixedNow),
+        );
+        final alice = Person(
+          id: 'person_alice_38955663',
+          name: 'Alice',
+          sync: meta(updatedAt: fixedNow),
+        );
+        final amountCol = SheetColumn(
+          id: 'col_38955663_amount',
+          spaceId: space.id,
+          key: 'amount',
+          label: 'Paid',
+          type: SheetColumnType.currency,
+          position: 0,
+          isFixed: true,
+          isSummed: true,
+          sync: meta(updatedAt: fixedNow),
+        );
+        final localRow = SheetRow(
+          id: 'row_38955663_1',
+          spaceId: space.id,
+          position: 0,
+          paymentStatus: RowPaymentStatus.paid,
+          sync: meta(updatedAt: fixedNow),
+        );
+        final localCell = SheetCell(
+          id: 'cell_38955663_1',
+          rowId: localRow.id,
+          columnId: amountCol.id,
+          valueMinor: 10000, // ₹100
+          sync: meta(updatedAt: fixedNow),
+        );
+
+        await repo.importSnapshot(
+          ExportSnapshot(
+            exportedAtMs: fixedNow,
+            spaces: [space],
+            people: [alice],
+            sheetColumns: [amountCol],
+            sheetRows: [localRow],
+            sheetCells: [localCell],
+          ),
+          mode: BackupImportMode.replaceAll,
+        );
+
+        // Incoming has a newer unpaid row (linked to Alice) and NO sheetCells.
+        final incoming = ExportSnapshot(
+          exportedAtMs: fixedNow + 5000,
+          people: [alice],
+          sheetRows: [
+            localRow.copyWith(
+              personId: alice.id,
+              paymentStatus: RowPaymentStatus.unpaid,
+              sync: SyncMetadata(
+                version: 2,
+                syncStatus: SyncStatus.pending,
+                updatedByDeviceId: 'device_remote',
+                createdAt: fixedNow,
+                updatedAt: fixedNow + 5000,
+              ),
+            ),
+          ],
+        );
+
+        await repo.importSnapshot(incoming, mode: BackupImportMode.merge);
+
+        final after = await repo.exportSnapshot(spaceIds: [space.id]);
+        expect(
+          after.sheetCells.singleWhere((c) => c.id == localCell.id).valueMinor,
+          10000,
+        );
+        final afterRow = after.sheetRows.singleWhere((r) => r.id == localRow.id);
+        expect(afterRow.personId, alice.id);
+        expect(afterRow.paymentStatus, RowPaymentStatus.paid);
+      },
+    );
+
+    test(
+      '1a79bd22 (case A): winning local isSummed=false column reconciles newly imported row to unpaid',
+      () async {
+        final space = Space(
+          id: 'space_1a79bd22_a',
+          title: 'Club A',
+          kind: SpaceKind.split,
+          currencyCode: 'INR',
+          perMemberTargetMinor: 10000, // ₹100
+          dateMs: fixedNow,
+          enabledModules: const {SpaceModule.sheet},
+          sync: meta(updatedAt: fixedNow),
+        );
+        final localCol = SheetColumn(
+          id: 'col_1a79bd22_a_custom',
+          spaceId: space.id,
+          key: 'extra',
+          label: 'Extra',
+          type: SheetColumnType.currency,
+          position: 0,
+          isSummed: false,
+          sync: SyncMetadata(
+            version: 2,
+            syncStatus: SyncStatus.pending,
+            updatedByDeviceId: 'device_local',
+            createdAt: fixedNow,
+            updatedAt: fixedNow + 5000,
+          ),
+        );
+
+        await repo.importSnapshot(
+          ExportSnapshot(
+            exportedAtMs: fixedNow + 5000,
+            spaces: [space],
+            sheetColumns: [localCol],
+          ),
+          mode: BackupImportMode.replaceAll,
+        );
+
+        // Incoming has older column with isSummed: true and a brand-new row
+        // marked paid with ₹100 only in that column.
+        final incoming = ExportSnapshot(
+          exportedAtMs: fixedNow + 1000,
+          spaces: [space],
+          sheetColumns: [
+            localCol.copyWith(
+              isSummed: true,
+              sync: meta(updatedAt: fixedNow + 1000),
+            ),
+          ],
+          sheetRows: [
+            SheetRow(
+              id: 'row_1a79bd22_a_new',
+              spaceId: space.id,
+              position: 0,
+              paymentStatus: RowPaymentStatus.paid,
+              sync: meta(updatedAt: fixedNow + 1000),
+            ),
+          ],
+          sheetCells: [
+            SheetCell(
+              id: 'cell_1a79bd22_a_new',
+              rowId: 'row_1a79bd22_a_new',
+              columnId: localCol.id,
+              valueMinor: 10000,
+              sync: meta(updatedAt: fixedNow + 1000),
+            ),
+          ],
+        );
+
+        await repo.importSnapshot(incoming, mode: BackupImportMode.merge);
+
+        final after = await repo.exportSnapshot(spaceIds: [space.id]);
+        expect(
+          after.sheetColumns.singleWhere((c) => c.id == localCol.id).isSummed,
+          isFalse,
+        );
+        expect(
+          after.sheetRows
+              .singleWhere((r) => r.id == 'row_1a79bd22_a_new')
+              .paymentStatus,
+          RowPaymentStatus.unpaid,
+        );
+      },
+    );
+
+    test(
+      '1a79bd22 (case B): winning local isSummed=true column reconciles newly imported row to paid',
+      () async {
+        final space = Space(
+          id: 'space_1a79bd22_b',
+          title: 'Club B',
+          kind: SpaceKind.split,
+          currencyCode: 'INR',
+          perMemberTargetMinor: 10000, // ₹100
+          dateMs: fixedNow,
+          enabledModules: const {SpaceModule.sheet},
+          sync: meta(updatedAt: fixedNow),
+        );
+        final localCol = SheetColumn(
+          id: 'col_1a79bd22_b_custom',
+          spaceId: space.id,
+          key: 'extra',
+          label: 'Extra',
+          type: SheetColumnType.currency,
+          position: 0,
+          isSummed: true,
+          sync: SyncMetadata(
+            version: 2,
+            syncStatus: SyncStatus.pending,
+            updatedByDeviceId: 'device_local',
+            createdAt: fixedNow,
+            updatedAt: fixedNow + 5000,
+          ),
+        );
+
+        await repo.importSnapshot(
+          ExportSnapshot(
+            exportedAtMs: fixedNow + 5000,
+            spaces: [space],
+            sheetColumns: [localCol],
+          ),
+          mode: BackupImportMode.replaceAll,
+        );
+
+        // Incoming has older column with isSummed: false and a brand-new row
+        // marked unpaid with ₹100 in that column.
+        final incoming = ExportSnapshot(
+          exportedAtMs: fixedNow + 1000,
+          spaces: [space],
+          sheetColumns: [
+            localCol.copyWith(
+              isSummed: false,
+              sync: meta(updatedAt: fixedNow + 1000),
+            ),
+          ],
+          sheetRows: [
+            SheetRow(
+              id: 'row_1a79bd22_b_new',
+              spaceId: space.id,
+              position: 0,
+              paymentStatus: RowPaymentStatus.unpaid,
+              sync: meta(updatedAt: fixedNow + 1000),
+            ),
+          ],
+          sheetCells: [
+            SheetCell(
+              id: 'cell_1a79bd22_b_new',
+              rowId: 'row_1a79bd22_b_new',
+              columnId: localCol.id,
+              valueMinor: 10000,
+              sync: meta(updatedAt: fixedNow + 1000),
+            ),
+          ],
+        );
+
+        await repo.importSnapshot(incoming, mode: BackupImportMode.merge);
+
+        final after = await repo.exportSnapshot(spaceIds: [space.id]);
+        expect(
+          after.sheetColumns.singleWhere((c) => c.id == localCol.id).isSummed,
+          isTrue,
+        );
+        expect(
+          after.sheetRows
+              .singleWhere((r) => r.id == 'row_1a79bd22_b_new')
+              .paymentStatus,
+          RowPaymentStatus.paid,
+        );
+      },
+    );
   });
 }
