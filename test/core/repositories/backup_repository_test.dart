@@ -1769,4 +1769,269 @@ void main() {
       },
     );
   });
+
+  group('PR #6 HeyDeer b6bfdcb3 sheet row paymentStatus reconciliation', () {
+    test(
+      'merging raised target and newer partial row with newer local cell exceeding target reconciles row to paid',
+      () async {
+        // Base state (Copy B starting point): ₹150 paid against ₹100 target.
+        final baseSpace = Space(
+          id: 'space_sheet_reconcile',
+          title: 'Club Fees',
+          kind: SpaceKind.split,
+          currencyCode: 'INR',
+          perMemberTargetMinor: 10000, // ₹100
+          dateMs: fixedNow,
+          enabledModules: const {SpaceModule.sheet},
+          sync: meta(updatedAt: fixedNow),
+        );
+        final bob = Person(
+          id: 'person_bob_club',
+          name: 'Bob',
+          sync: meta(updatedAt: fixedNow),
+        );
+        final amountCol = SheetColumn(
+          id: 'col_club_amount',
+          spaceId: baseSpace.id,
+          key: 'amount',
+          label: 'Paid',
+          type: SheetColumnType.currency,
+          position: 0,
+          isFixed: true,
+          isSummed: true,
+          sync: meta(updatedAt: fixedNow),
+        );
+        final baseRow = SheetRow(
+          id: 'row_club_bob',
+          spaceId: baseSpace.id,
+          personId: bob.id,
+          position: 0,
+          paymentStatus: RowPaymentStatus.paid,
+          sync: meta(updatedAt: fixedNow),
+        );
+        // Copy B (local): cell raised to ₹250 at fixedNow + 5000, row untouched (older, paid).
+        final localCell = SheetCell(
+          id: 'cell_club_bob_amount',
+          rowId: baseRow.id,
+          columnId: amountCol.id,
+          valueMinor: 25000, // ₹250
+          sync: SyncMetadata(
+            version: 2,
+            syncStatus: SyncStatus.pending,
+            updatedByDeviceId: 'device_b',
+            createdAt: fixedNow,
+            updatedAt: fixedNow + 5000,
+          ),
+        );
+
+        await repo.importSnapshot(
+          ExportSnapshot(
+            exportedAtMs: fixedNow + 5000,
+            spaces: [baseSpace],
+            people: [bob],
+            sheetColumns: [amountCol],
+            sheetRows: [baseRow],
+            sheetCells: [localCell],
+          ),
+          mode: BackupImportMode.replaceAll,
+        );
+
+        // Copy A (incoming): target raised to ₹200 and row written as partial at fixedNow + 2000;
+        // cell is still ₹150 at fixedNow (older than Copy B's ₹250 cell).
+        final copyA = ExportSnapshot(
+          exportedAtMs: fixedNow + 2000,
+          spaces: [
+            baseSpace.copyWith(
+              perMemberTargetMinor: 20000, // ₹200
+              sync: SyncMetadata(
+                version: 2,
+                syncStatus: SyncStatus.pending,
+                updatedByDeviceId: 'device_a',
+                createdAt: fixedNow,
+                updatedAt: fixedNow + 2000,
+              ),
+            ),
+          ],
+          people: [bob],
+          sheetColumns: [amountCol],
+          sheetRows: [
+            baseRow.copyWith(
+              paymentStatus: RowPaymentStatus.partial,
+              sync: SyncMetadata(
+                version: 2,
+                syncStatus: SyncStatus.pending,
+                updatedByDeviceId: 'device_a',
+                createdAt: fixedNow,
+                updatedAt: fixedNow + 2000,
+              ),
+            ),
+          ],
+          sheetCells: [
+            localCell.copyWith(
+              valueMinor: 15000, // ₹150 (stale)
+              sync: meta(updatedAt: fixedNow),
+            ),
+          ],
+        );
+
+        await repo.importSnapshot(copyA, mode: BackupImportMode.merge);
+
+        final after = await repo.exportSnapshot(spaceIds: [baseSpace.id]);
+        expect(
+          after.spaces.singleWhere((s) => s.id == baseSpace.id).perMemberTargetMinor,
+          20000,
+        );
+        expect(
+          after.sheetCells.singleWhere((c) => c.id == localCell.id).valueMinor,
+          25000,
+        );
+        expect(
+          after.sheetRows.singleWhere((r) => r.id == baseRow.id).paymentStatus,
+          RowPaymentStatus.paid,
+        );
+      },
+    );
+
+    test(
+      'reverse conflict: incoming newer cell exceeding local target reconciles row to paid without incoming row update',
+      () async {
+        final space = Space(
+          id: 'space_reverse_reconcile',
+          title: 'Dues',
+          kind: SpaceKind.split,
+          currencyCode: 'INR',
+          perMemberTargetMinor: 20000, // ₹200
+          dateMs: fixedNow,
+          enabledModules: const {SpaceModule.sheet},
+          sync: meta(updatedAt: fixedNow),
+        );
+        final amountCol = SheetColumn(
+          id: 'col_reverse_amount',
+          spaceId: space.id,
+          key: 'amount',
+          label: 'Paid',
+          type: SheetColumnType.currency,
+          position: 0,
+          isFixed: true,
+          isSummed: true,
+          sync: meta(updatedAt: fixedNow),
+        );
+        final row = SheetRow(
+          id: 'row_reverse_1',
+          spaceId: space.id,
+          position: 0,
+          paymentStatus: RowPaymentStatus.partial,
+          sync: meta(updatedAt: fixedNow),
+        );
+        final initialCell = SheetCell(
+          id: 'cell_reverse_1',
+          rowId: row.id,
+          columnId: amountCol.id,
+          valueMinor: 15000, // ₹150
+          sync: meta(updatedAt: fixedNow),
+        );
+
+        await repo.importSnapshot(
+          ExportSnapshot(
+            exportedAtMs: fixedNow,
+            spaces: [space],
+            sheetColumns: [amountCol],
+            sheetRows: [row],
+            sheetCells: [initialCell],
+          ),
+          mode: BackupImportMode.replaceAll,
+        );
+
+        // Incoming supplies only a newer ₹250 cell; row is not included.
+        final incoming = ExportSnapshot(
+          exportedAtMs: fixedNow + 5000,
+          sheetCells: [
+            initialCell.copyWith(
+              valueMinor: 25000, // ₹250
+              sync: SyncMetadata(
+                version: 2,
+                syncStatus: SyncStatus.pending,
+                updatedByDeviceId: 'device_remote',
+                createdAt: fixedNow,
+                updatedAt: fixedNow + 5000,
+              ),
+            ),
+          ],
+        );
+
+        await repo.importSnapshot(incoming, mode: BackupImportMode.merge);
+
+        final after = await repo.exportSnapshot(spaceIds: [space.id]);
+        expect(
+          after.sheetCells.singleWhere((c) => c.id == initialCell.id).valueMinor,
+          25000,
+        );
+        expect(
+          after.sheetRows.singleWhere((r) => r.id == row.id).paymentStatus,
+          RowPaymentStatus.paid,
+        );
+      },
+    );
+
+    test(
+      'merge preserves manual paymentStatus on unaffected row without target, column, or cell conflict',
+      () async {
+        // Trigger local seed so DB is non-empty for merge mode.
+        await repo.exportSnapshot();
+
+        final unaffectedSpace = Space(
+          id: 'space_manual_status',
+          title: 'Manual Override',
+          kind: SpaceKind.split,
+          currencyCode: 'INR',
+          perMemberTargetMinor: null,
+          dateMs: fixedNow,
+          enabledModules: const {SpaceModule.sheet},
+          sync: meta(updatedAt: fixedNow),
+        );
+        final amountCol = SheetColumn(
+          id: 'col_manual_amount',
+          spaceId: unaffectedSpace.id,
+          key: 'amount',
+          label: 'Paid',
+          type: SheetColumnType.currency,
+          position: 0,
+          isFixed: true,
+          isSummed: true,
+          sync: meta(updatedAt: fixedNow),
+        );
+        final manualRow = SheetRow(
+          id: 'row_manual_1',
+          spaceId: unaffectedSpace.id,
+          position: 0,
+          paymentStatus: RowPaymentStatus.partial,
+          sync: meta(updatedAt: fixedNow),
+        );
+        final cell = SheetCell(
+          id: 'cell_manual_1',
+          rowId: manualRow.id,
+          columnId: amountCol.id,
+          valueMinor: 20000, // ₹200 with no target; auto-calc would turn this into paid
+          sync: meta(updatedAt: fixedNow),
+        );
+
+        await repo.importSnapshot(
+          ExportSnapshot(
+            exportedAtMs: fixedNow,
+            spaces: [unaffectedSpace],
+            sheetColumns: [amountCol],
+            sheetRows: [manualRow],
+            sheetCells: [cell],
+          ),
+          mode: BackupImportMode.merge,
+        );
+
+        final after = await repo.exportSnapshot(spaceIds: [unaffectedSpace.id]);
+        expect(
+          after.sheetRows.singleWhere((r) => r.id == manualRow.id).paymentStatus,
+          RowPaymentStatus.partial,
+        );
+      },
+    );
+  });
 }

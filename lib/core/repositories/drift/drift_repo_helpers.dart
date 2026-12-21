@@ -69,10 +69,19 @@ Future<void> recalculateSheetRowPaymentStatusesInTx(
   required int? perMemberTargetMinor,
   required int nowMs,
   required String deviceId,
+  Set<String>? onlyRowIds,
 }) async {
-  final rowRows = await (db.select(db.sheetRows)
+  if (onlyRowIds != null && onlyRowIds.isEmpty) return;
+
+  final allRowRows = await (db.select(db.sheetRows)
         ..where((r) => r.spaceId.equals(spaceId) & r.deletedAt.isNull()))
       .get();
+  final rowRows = onlyRowIds == null
+      ? allRowRows
+      : [
+          for (final row in allRowRows)
+            if (onlyRowIds.contains(row.id)) row,
+        ];
   if (rowRows.isEmpty) return;
 
   final summedColumnRows = await (db.select(db.sheetColumns)
