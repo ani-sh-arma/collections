@@ -312,6 +312,11 @@ class DriftBackupRepository implements BackupRepository {
     });
   }
 
+  static String _normalizeCurrency(String code) {
+    final normalized = code.trim().toUpperCase();
+    return normalized.isEmpty ? 'INR' : normalized;
+  }
+
   void _validateSnapshot(ExportSnapshot snapshot) {
     void requireId(String value, String label) {
       if (value.trim().isEmpty) {
@@ -319,8 +324,10 @@ class DriftBackupRepository implements BackupRepository {
       }
     }
 
+    final spaceCurrencyById = <String, String>{};
     for (final s in snapshot.spaces) {
       requireId(s.id, 'space ID');
+      spaceCurrencyById[s.id] = _normalizeCurrency(s.currencyCode);
     }
     for (final p in snapshot.people) {
       requireId(p.id, 'person ID');
@@ -352,6 +359,14 @@ class DriftBackupRepository implements BackupRepository {
       if (tx.amountMinor < 0) {
         throw DomainValidationException(
           'Transaction "${tx.id}" has a negative amountMinor.',
+        );
+      }
+      final spaceCurrency = spaceCurrencyById[tx.spaceId];
+      if (spaceCurrency != null &&
+          _normalizeCurrency(tx.currencyCode) != spaceCurrency) {
+        throw DomainValidationException(
+          'Transaction "${tx.id}" currency "${_normalizeCurrency(tx.currencyCode)}" '
+          'does not match space "${tx.spaceId}" currency "$spaceCurrency".',
         );
       }
       if (tx.planItemId != null) {
@@ -641,46 +656,130 @@ class DriftBackupRepository implements BackupRepository {
           }
         }
 
+        bool hasIncomingChildRecords(String spaceId) {
+          return snapshot.transactions.any((t) => t.spaceId == spaceId) ||
+              snapshot.settlements.any((s) => s.spaceId == spaceId) ||
+              snapshot.planItems.any((p) => p.spaceId == spaceId) ||
+              snapshot.budgets.any((b) => b.spaceId == spaceId) ||
+              snapshot.sheetColumns.any((c) => c.spaceId == spaceId) ||
+              snapshot.sheetRows.any((r) => r.spaceId == spaceId);
+        }
+
+        final incomingSheetRowSpaceById = <String, String>{
+          for (final row in snapshot.sheetRows) row.id: row.spaceId,
+        };
+        bool hasIncomingMonetaryData(String spaceId) {
+          return snapshot.transactions.any((t) => t.spaceId == spaceId) ||
+              snapshot.settlements.any((s) => s.spaceId == spaceId) ||
+              snapshot.planItems.any((p) => p.spaceId == spaceId) ||
+              snapshot.budgets.any((b) => b.spaceId == spaceId) ||
+              snapshot.sheetCells.any(
+                (c) => incomingSheetRowSpaceById[c.rowId] == spaceId,
+              );
+        }
+
+        final spaceIdMap = <String, String>{};
         final importedEffectiveSpaces = <Space>[];
         for (final space in snapshot.spaces) {
-          final isActiveDefault =
-              space.isDefaultPersonal && space.sync.deletedAt == null;
+          var candidateSpace = space;
+
           // Preserve local default Personal space settings on merge; never
           // overwrite its currencyCode/title/enabledModules or delete it.
+          // If the incoming default Personal space uses a different currency
+          // and has child records, remap it to a deterministic non-default
+          // space so currencies are never silently mixed.
           if (mode == BackupImportMode.merge &&
               localDefaultPersonal != null &&
               space.id == localDefaultPersonal.id) {
-            continue;
+            final incomingCurrency = _normalizeCurrency(space.currencyCode);
+            final localCurrency = _normalizeCurrency(
+              localDefaultPersonal.currencyCode,
+            );
+            if (incomingCurrency == localCurrency) {
+              continue;
+            }
+            if (!hasIncomingChildRecords(space.id)) {
+              continue;
+            }
+            final remappedId =
+                '${space.id}_imported_${incomingCurrency.toLowerCase()}';
+            final suffix = ' ($incomingCurrency)';
+            final remappedTitle =
+                space.title.endsWith(suffix)
+                    ? space.title
+                    : '${space.title}$suffix';
+            spaceIdMap[space.id] = remappedId;
+            candidateSpace = space.copyWith(
+              id: remappedId,
+              title: remappedTitle,
+              isDefaultPersonal: false,
+            );
           }
-          if (isActiveDefault && chosenDefaultPersonalId == null) {
-            chosenDefaultPersonalId = space.id;
+
+          final isCandidateActiveDefault =
+              candidateSpace.isDefaultPersonal &&
+              candidateSpace.sync.deletedAt == null;
+          if (isCandidateActiveDefault && chosenDefaultPersonalId == null) {
+            chosenDefaultPersonalId = candidateSpace.id;
           }
           final effectiveIsDefault =
-              isActiveDefault && space.id == chosenDefaultPersonalId;
+              isCandidateActiveDefault &&
+              candidateSpace.id == chosenDefaultPersonalId;
           final effectiveSpace =
-              space.isDefaultPersonal == effectiveIsDefault
-                  ? space
-                  : space.copyWith(isDefaultPersonal: effectiveIsDefault);
+              candidateSpace.isDefaultPersonal == effectiveIsDefault
+                  ? candidateSpace
+                  : candidateSpace.copyWith(
+                      isDefaultPersonal: effectiveIsDefault,
+                    );
 
           if (mode == BackupImportMode.merge) {
             final existing =
                 await (_db.select(_db.spaces)
                       ..where((t) => t.id.equals(effectiveSpace.id)))
                     .getSingleOrNull();
-            if (existing != null &&
-                !_incomingWins(
-                  mode: mode,
-                  incoming: effectiveSpace.sync,
-                  existingVersion: existing.version,
-                  existingSyncStatus: existing.syncStatus,
-                  existingLastSyncedAt: existing.lastSyncedAt,
-                  existingUpdatedByDeviceId: existing.updatedByDeviceId,
-                  existingRemoteId: existing.remoteId,
-                  existingDeletedAt: existing.deletedAt,
-                  existingCreatedAt: existing.createdAt,
-                  existingUpdatedAt: existing.updatedAt,
-                )) {
-              continue;
+            if (existing != null) {
+              final existingCurrency = _normalizeCurrency(
+                existing.currencyCode,
+              );
+              final incomingCurrency = _normalizeCurrency(
+                effectiveSpace.currencyCode,
+              );
+              final incomingWins = _incomingWins(
+                mode: mode,
+                incoming: effectiveSpace.sync,
+                existingVersion: existing.version,
+                existingSyncStatus: existing.syncStatus,
+                existingLastSyncedAt: existing.lastSyncedAt,
+                existingUpdatedByDeviceId: existing.updatedByDeviceId,
+                existingRemoteId: existing.remoteId,
+                existingDeletedAt: existing.deletedAt,
+                existingCreatedAt: existing.createdAt,
+                existingUpdatedAt: existing.updatedAt,
+              );
+              if (existingCurrency != incomingCurrency) {
+                final hasLocalMonetary = await _spaceHasLocalMonetaryData(
+                  existing.id,
+                );
+                if (hasLocalMonetary) {
+                  throw DomainValidationException(
+                    'Cannot merge space "${effectiveSpace.title}" '
+                    '($incomingCurrency) into existing space with currency '
+                    '$existingCurrency.',
+                  );
+                }
+                if (!incomingWins) {
+                  if (hasIncomingMonetaryData(space.id)) {
+                    throw DomainValidationException(
+                      'Cannot merge space "${effectiveSpace.title}" '
+                      '($incomingCurrency) into existing space with currency '
+                      '$existingCurrency.',
+                    );
+                  }
+                  continue;
+                }
+              } else if (!incomingWins) {
+                continue;
+              }
             }
           }
 
@@ -689,6 +788,8 @@ class DriftBackupRepository implements BackupRepository {
               .into(_db.spaces)
               .insertOnConflictUpdate(_spaceToCompanion(effectiveSpace));
         }
+
+        String remapSpaceId(String id) => spaceIdMap[id] ?? id;
 
         // Ensure self and default personal space rows exist before importing
         // spaceMembers, but defer seedInitialData / owner membership ensure
@@ -699,8 +800,24 @@ class DriftBackupRepository implements BackupRepository {
 
         // 4. SpaceMembers (handle UNIQUE(space_id, person_id) cleanly & LWW)
         for (final member in snapshot.spaceMembers) {
+          final remappedSpaceId = remapSpaceId(member.spaceId);
+          final remappedPersonId = remapPersonId(member.personId);
+          var remappedMemberId = member.id;
+          if (spaceIdMap.containsKey(member.spaceId)) {
+            final conflictingMember =
+                await (_db.select(_db.spaceMembers)
+                      ..where((t) => t.id.equals(member.id)))
+                    .getSingleOrNull();
+            if (member.id == 'member_personal_self' ||
+                (conflictingMember != null &&
+                    conflictingMember.spaceId != remappedSpaceId)) {
+              remappedMemberId = 'member_${remappedSpaceId}_$remappedPersonId';
+            }
+          }
           final remapped = member.copyWith(
-            personId: remapPersonId(member.personId),
+            id: remappedMemberId,
+            spaceId: remappedSpaceId,
+            personId: remappedPersonId,
           );
           await _upsertSpaceMember(remapped, mode: mode);
         }
@@ -735,6 +852,7 @@ class DriftBackupRepository implements BackupRepository {
         // 5. PlanItems (before transactions due to planItemId FK)
         for (final item in snapshot.planItems) {
           final remapped = item.copyWith(
+            spaceId: remapSpaceId(item.spaceId),
             ownerPersonId: remapNullablePersonId(item.ownerPersonId),
           );
           if (mode == BackupImportMode.merge) {
@@ -764,20 +882,45 @@ class DriftBackupRepository implements BackupRepository {
         }
 
         // 6. Transactions (track winners for child reconciliation)
+        final spaceCurrencyCache = <String, String>{};
         final snapshotTxIds = <String>{
           for (final tx in snapshot.transactions) tx.id,
         };
         final wonTxIds = <String>{};
         for (final tx in snapshot.transactions) {
+          final remapped = tx.copyWith(spaceId: remapSpaceId(tx.spaceId));
+          if (mode == BackupImportMode.merge) {
+            var targetSpaceCurrency = spaceCurrencyCache[remapped.spaceId];
+            if (targetSpaceCurrency == null) {
+              final spaceRow =
+                  await (_db.select(_db.spaces)
+                        ..where((t) => t.id.equals(remapped.spaceId)))
+                      .getSingleOrNull();
+              if (spaceRow != null) {
+                targetSpaceCurrency = _normalizeCurrency(spaceRow.currencyCode);
+                spaceCurrencyCache[remapped.spaceId] = targetSpaceCurrency;
+              }
+            }
+            if (targetSpaceCurrency != null &&
+                _normalizeCurrency(remapped.currencyCode) !=
+                    targetSpaceCurrency) {
+              throw DomainValidationException(
+                'Transaction "${remapped.id}" currency '
+                '"${_normalizeCurrency(remapped.currencyCode)}" does not match '
+                'target space "${remapped.spaceId}" currency '
+                '"$targetSpaceCurrency".',
+              );
+            }
+          }
           if (mode == BackupImportMode.merge) {
             final existing =
                 await (_db.select(_db.transactions)
-                      ..where((t) => t.id.equals(tx.id)))
+                      ..where((t) => t.id.equals(remapped.id)))
                     .getSingleOrNull();
             if (existing != null &&
                 !_incomingWins(
                   mode: mode,
-                  incoming: tx.sync,
+                  incoming: remapped.sync,
                   existingVersion: existing.version,
                   existingSyncStatus: existing.syncStatus,
                   existingLastSyncedAt: existing.lastSyncedAt,
@@ -790,10 +933,10 @@ class DriftBackupRepository implements BackupRepository {
               continue;
             }
           }
-          wonTxIds.add(tx.id);
+          wonTxIds.add(remapped.id);
           await _db
               .into(_db.transactions)
-              .insertOnConflictUpdate(_transactionToCompanion(tx));
+              .insertOnConflictUpdate(_transactionToCompanion(remapped));
         }
 
         // 7. TransactionPayments (reconcile obsolete rows for winning txs)
@@ -918,6 +1061,7 @@ class DriftBackupRepository implements BackupRepository {
             continue;
           }
           final remapped = settlement.copyWith(
+            spaceId: remapSpaceId(settlement.spaceId),
             fromPersonId: remappedFrom,
             toPersonId: remappedTo,
           );
@@ -949,15 +1093,18 @@ class DriftBackupRepository implements BackupRepository {
 
         // 10. Budgets
         for (final budget in snapshot.budgets) {
+          final remapped = budget.copyWith(
+            spaceId: remapSpaceId(budget.spaceId),
+          );
           if (mode == BackupImportMode.merge) {
             final existing =
                 await (_db.select(_db.budgets)
-                      ..where((t) => t.id.equals(budget.id)))
+                      ..where((t) => t.id.equals(remapped.id)))
                     .getSingleOrNull();
             if (existing != null &&
                 !_incomingWins(
                   mode: mode,
-                  incoming: budget.sync,
+                  incoming: remapped.sync,
                   existingVersion: existing.version,
                   existingSyncStatus: existing.syncStatus,
                   existingLastSyncedAt: existing.lastSyncedAt,
@@ -972,20 +1119,21 @@ class DriftBackupRepository implements BackupRepository {
           }
           await _db
               .into(_db.budgets)
-              .insertOnConflictUpdate(_budgetToCompanion(budget));
+              .insertOnConflictUpdate(_budgetToCompanion(remapped));
         }
 
         // 11. SheetColumns
         for (final col in snapshot.sheetColumns) {
+          final remapped = col.copyWith(spaceId: remapSpaceId(col.spaceId));
           if (mode == BackupImportMode.merge) {
             final existing =
                 await (_db.select(_db.sheetColumns)
-                      ..where((t) => t.id.equals(col.id)))
+                      ..where((t) => t.id.equals(remapped.id)))
                     .getSingleOrNull();
             if (existing != null &&
                 !_incomingWins(
                   mode: mode,
-                  incoming: col.sync,
+                  incoming: remapped.sync,
                   existingVersion: existing.version,
                   existingSyncStatus: existing.syncStatus,
                   existingLastSyncedAt: existing.lastSyncedAt,
@@ -1000,12 +1148,13 @@ class DriftBackupRepository implements BackupRepository {
           }
           await _db
               .into(_db.sheetColumns)
-              .insertOnConflictUpdate(_columnToCompanion(col));
+              .insertOnConflictUpdate(_columnToCompanion(remapped));
         }
 
         // 12. SheetRows
         for (final row in snapshot.sheetRows) {
           final remapped = row.copyWith(
+            spaceId: remapSpaceId(row.spaceId),
             personId: remapNullablePersonId(row.personId),
           );
           if (mode == BackupImportMode.merge) {
@@ -1068,6 +1217,49 @@ class DriftBackupRepository implements BackupRepository {
         await _db.customStatement('PRAGMA foreign_keys = ON;');
       }
     }
+  }
+
+  Future<bool> _spaceHasLocalMonetaryData(String spaceId) async {
+    final tx =
+        await (_db.select(_db.transactions)
+              ..where((t) => t.spaceId.equals(spaceId))
+              ..limit(1))
+            .getSingleOrNull();
+    if (tx != null) return true;
+
+    final settlement =
+        await (_db.select(_db.settlements)
+              ..where((t) => t.spaceId.equals(spaceId))
+              ..limit(1))
+            .getSingleOrNull();
+    if (settlement != null) return true;
+
+    final planItem =
+        await (_db.select(_db.planItems)
+              ..where((t) => t.spaceId.equals(spaceId))
+              ..limit(1))
+            .getSingleOrNull();
+    if (planItem != null) return true;
+
+    final budget =
+        await (_db.select(_db.budgets)
+              ..where((t) => t.spaceId.equals(spaceId))
+              ..limit(1))
+            .getSingleOrNull();
+    if (budget != null) return true;
+
+    final sheetCellRow =
+        await _db
+            .customSelect(
+              'SELECT 1 FROM sheet_cells sc '
+              'INNER JOIN sheet_rows sr ON sr.id = sc.row_id '
+              'WHERE sr.space_id = ? '
+              'AND (sc.value_minor IS NOT NULL OR sc.value_number IS NOT NULL) '
+              'LIMIT 1',
+              variables: [Variable.withString(spaceId)],
+            )
+            .getSingleOrNull();
+    return sheetCellRow != null;
   }
 
   Future<String> _ensureActiveSelfId(int now) async {

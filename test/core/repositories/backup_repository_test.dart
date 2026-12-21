@@ -1520,4 +1520,253 @@ void main() {
       },
     );
   });
+
+  group('PR #6 currency mismatch protection', () {
+    test(
+      'merging USD default personal space with records remaps to imported USD space and is idempotent',
+      () async {
+        // Trigger local seed (INR default personal space).
+        final initial = await repo.exportSnapshot();
+        final localPersonal = initial.spaces.singleWhere(
+          (s) => s.id == defaultPersonalSpaceId,
+        );
+        expect(localPersonal.currencyCode, 'INR');
+
+        final usdPersonal = Space(
+          id: defaultPersonalSpaceId,
+          title: 'Personal',
+          kind: SpaceKind.personal,
+          currencyCode: 'USD',
+          dateMs: fixedNow,
+          isDefaultPersonal: true,
+          sync: meta(),
+        );
+        final usdPlan = PlanItem(
+          id: 'plan_usd_laptop',
+          spaceId: defaultPersonalSpaceId,
+          title: 'Laptop',
+          estimatedMinor: 150000,
+          sync: meta(),
+        );
+        final usdTx = LedgerTransaction(
+          id: 'tx_usd_coffee',
+          spaceId: defaultPersonalSpaceId,
+          title: 'NYC Coffee',
+          type: TransactionType.expense,
+          amountMinor: 550,
+          currencyCode: 'USD',
+          paymentMethod: PaymentMethod.card,
+          splitMode: SplitMode.none,
+          planItemId: usdPlan.id,
+          occurredAtMs: fixedNow,
+          sync: meta(),
+        );
+        final usdBudget = Budget(
+          id: 'budget_usd_monthly',
+          spaceId: defaultPersonalSpaceId,
+          limitMinor: 200000,
+          period: BudgetPeriod.monthly,
+          monthKey: '2025-01',
+          sync: meta(),
+        );
+        final usdSnapshot = ExportSnapshot(
+          exportedAtMs: fixedNow,
+          spaces: [usdPersonal],
+          spaceMembers: [
+            SpaceMember(
+              id: 'member_personal_self',
+              spaceId: defaultPersonalSpaceId,
+              personId: selfPersonId,
+              role: MemberRole.owner,
+              joinedAtMs: fixedNow,
+              sync: meta(),
+            ),
+          ],
+          planItems: [usdPlan],
+          transactions: [usdTx],
+          budgets: [usdBudget],
+        );
+
+        await repo.importSnapshot(usdSnapshot, mode: BackupImportMode.merge);
+
+        final remappedId = '${defaultPersonalSpaceId}_imported_usd';
+        final after = await repo.exportSnapshot();
+
+        // Local default personal space stays INR with zero USD transactions.
+        final defaultSpaces =
+            after.spaces.where((s) => s.isDefaultPersonal).toList();
+        expect(defaultSpaces, hasLength(1));
+        expect(defaultSpaces.single.id, defaultPersonalSpaceId);
+        expect(defaultSpaces.single.currencyCode, 'INR');
+        expect(
+          after.transactions.where((t) => t.spaceId == defaultPersonalSpaceId),
+          isEmpty,
+        );
+
+        // Imported USD space exists with remapped records and owner membership.
+        final importedSpace =
+            after.spaces.singleWhere((s) => s.id == remappedId);
+        expect(importedSpace.title, 'Personal (USD)');
+        expect(importedSpace.isDefaultPersonal, isFalse);
+        expect(importedSpace.currencyCode, 'USD');
+
+        final importedTx =
+            after.transactions.singleWhere((t) => t.id == usdTx.id);
+        expect(importedTx.spaceId, remappedId);
+        expect(importedTx.currencyCode, 'USD');
+        expect(importedTx.planItemId, usdPlan.id);
+
+        expect(
+          after.planItems.singleWhere((p) => p.id == usdPlan.id).spaceId,
+          remappedId,
+        );
+        expect(
+          after.budgets.singleWhere((b) => b.id == usdBudget.id).spaceId,
+          remappedId,
+        );
+        expect(
+          after.spaceMembers.any(
+            (m) =>
+                m.spaceId == remappedId &&
+                m.personId == selfPersonId &&
+                m.role == MemberRole.owner &&
+                m.sync.deletedAt == null,
+          ),
+          isTrue,
+        );
+
+        // Re-merging the exact same USD backup is idempotent.
+        await repo.importSnapshot(usdSnapshot, mode: BackupImportMode.merge);
+        final afterSecondMerge = await repo.exportSnapshot();
+        expect(
+          afterSecondMerge.spaces.where((s) => s.id == remappedId),
+          hasLength(1),
+        );
+        expect(
+          afterSecondMerge.spaces.where((s) => s.isDefaultPersonal),
+          hasLength(1),
+        );
+        expect(
+          afterSecondMerge.transactions.where((t) => t.id == usdTx.id),
+          hasLength(1),
+        );
+        expect(
+          afterSecondMerge.budgets.where((b) => b.id == usdBudget.id),
+          hasLength(1),
+        );
+        expect(
+          afterSecondMerge.planItems.where((p) => p.id == usdPlan.id),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'merging empty USD default personal space does not create duplicate space',
+      () async {
+        final initial = await repo.exportSnapshot();
+        final initialSpaceCount = initial.spaces.length;
+
+        final emptyUsdPersonal = ExportSnapshot(
+          exportedAtMs: fixedNow,
+          spaces: [
+            Space(
+              id: defaultPersonalSpaceId,
+              title: 'Personal',
+              kind: SpaceKind.personal,
+              currencyCode: 'USD',
+              dateMs: fixedNow,
+              isDefaultPersonal: true,
+              sync: meta(),
+            ),
+          ],
+        );
+
+        await repo.importSnapshot(
+          emptyUsdPersonal,
+          mode: BackupImportMode.merge,
+        );
+
+        final after = await repo.exportSnapshot();
+        expect(after.spaces, hasLength(initialSpaceCount));
+        expect(
+          after.spaces.any(
+            (s) => s.id == '${defaultPersonalSpaceId}_imported_usd',
+          ),
+          isFalse,
+        );
+        expect(
+          after.spaces
+              .singleWhere((s) => s.id == defaultPersonalSpaceId)
+              .currencyCode,
+          'INR',
+        );
+      },
+    );
+
+    test(
+      'merging non-default same-ID space with conflicting currency and monetary data throws',
+      () async {
+        final seed = buildRichV2Snapshot();
+        await repo.importSnapshot(seed, mode: BackupImportMode.replaceAll);
+
+        final conflictingTrip = ExportSnapshot(
+          exportedAtMs: fixedNow + 5000,
+          spaces: [
+            seed.spaces
+                .firstWhere((s) => s.id == 'space_trip')
+                .copyWith(
+                  currencyCode: 'USD',
+                  sync: meta(updatedAt: fixedNow + 5000),
+                ),
+          ],
+        );
+
+        await expectLater(
+          () => repo.importSnapshot(
+            conflictingTrip,
+            mode: BackupImportMode.merge,
+          ),
+          throwsA(isA<DomainValidationException>()),
+        );
+      },
+    );
+
+    test(
+      'importSnapshot rejects transaction whose currency mismatches its space currency',
+      () async {
+        final mismatched = ExportSnapshot(
+          exportedAtMs: fixedNow,
+          spaces: [
+            Space(
+              id: 'space_inr',
+              title: 'INR Space',
+              kind: SpaceKind.personal,
+              currencyCode: 'INR',
+              dateMs: fixedNow,
+              sync: meta(),
+            ),
+          ],
+          transactions: [
+            LedgerTransaction(
+              id: 'tx_wrong_currency',
+              spaceId: 'space_inr',
+              title: 'USD Expense in INR Space',
+              type: TransactionType.expense,
+              amountMinor: 500,
+              currencyCode: 'USD',
+              splitMode: SplitMode.none,
+              occurredAtMs: fixedNow,
+              sync: meta(),
+            ),
+          ],
+        );
+
+        await expectLater(
+          () => repo.importSnapshot(mismatched),
+          throwsA(isA<DomainValidationException>()),
+        );
+      },
+    );
+  });
 }
