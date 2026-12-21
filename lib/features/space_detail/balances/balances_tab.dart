@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 
 import 'balance_details_page.dart';
 import 'balance_summary_formatter.dart';
+import 'person_space_expenses_page.dart';
 import 'space_settle_sheet.dart';
 
 /// Displays pool funds, simplified debt transfers, member balances, and
@@ -21,6 +22,7 @@ import 'space_settle_sheet.dart';
 class BalancesTab extends StatefulWidget {
   final Space space;
   final Map<String, Person> peopleById;
+  final Map<String, Category> categoriesById;
   final SettlementRepository settlementRepo;
   final TransactionRepository transactionRepo;
   final String selfPersonId;
@@ -32,6 +34,7 @@ class BalancesTab extends StatefulWidget {
     super.key,
     required this.space,
     required this.peopleById,
+    this.categoriesById = const {},
     required this.settlementRepo,
     required this.transactionRepo,
     this.selfPersonId = seed.selfPersonId,
@@ -53,6 +56,7 @@ class _BalancesTabState extends State<BalancesTab> {
   List<PersonBalance> _balances = const [];
   List<DebtTransfer> _simplifiedTransfers = const [];
   List<Settlement> _settlements = const [];
+  List<TransactionWithDetails> _transactions = const [];
   int _poolCollectedMinor = 0;
   int _poolSpentMinor = 0;
 
@@ -191,6 +195,7 @@ class _BalancesTabState extends State<BalancesTab> {
           }
         }
         setState(() {
+          _transactions = items;
           _poolCollectedMinor = collected;
           _poolSpentMinor = spent;
           _loadedTransactions = true;
@@ -268,6 +273,24 @@ class _BalancesTabState extends State<BalancesTab> {
           space: widget.space,
           peopleById: widget.peopleById,
           settlementRepo: widget.settlementRepo,
+          selfPersonId: widget.selfPersonId,
+          trimZeroDecimals: widget.trimZeroDecimals,
+        ),
+      ),
+    );
+  }
+
+  void _openPersonExpenses(String personId) {
+    unawaited(AppHaptics.selection());
+    Navigator.of(context).push(
+      SharedAxisRoute<void>(
+        direction: SharedAxisDirection.horizontal,
+        builder: (_) => PersonSpaceExpensesPage(
+          space: widget.space,
+          person: _resolvePerson(personId),
+          peopleById: widget.peopleById,
+          categoriesById: widget.categoriesById,
+          transactionRepo: widget.transactionRepo,
           selfPersonId: widget.selfPersonId,
           trimZeroDecimals: widget.trimZeroDecimals,
         ),
@@ -416,10 +439,16 @@ class _BalancesTabState extends State<BalancesTab> {
     final visibleSettlements = _settlements
         .where((s) => !_dismissedSettlementIds.contains(s.id))
         .toList(growable: false);
+    final memberExpenses = computeMemberSpaceExpenses(
+      _transactions,
+      peopleById: widget.peopleById,
+      selfPersonId: widget.selfPersonId,
+    );
     final isCompletelyEmpty = !hasPool &&
         !showSimplifiedError &&
         activeTransfers.isEmpty &&
         _balances.isEmpty &&
+        memberExpenses.isEmpty &&
         visibleSettlements.isEmpty;
 
     return CustomScrollView(
@@ -592,6 +621,38 @@ class _BalancesTabState extends State<BalancesTab> {
               ),
             ),
           ],
+          if (memberExpenses.isNotEmpty) ...[
+            const SliverToBoxAdapter(
+              child: LedgerSectionHeader(title: 'Member expenses'),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+              sliver: SliverToBoxAdapter(
+                child: _SurfaceCard(
+                  children: [
+                    for (var i = 0; i < memberExpenses.length; i++) ...[
+                      _MemberExpenseRow(
+                        summary: memberExpenses[i],
+                        person: _resolvePerson(memberExpenses[i].personId),
+                        currencyCode: widget.space.currencyCode,
+                        isSelf:
+                            memberExpenses[i].personId == widget.selfPersonId,
+                        trimZeroDecimals: widget.trimZeroDecimals,
+                        onTap: () =>
+                            _openPersonExpenses(memberExpenses[i].personId),
+                      ),
+                      if (i < memberExpenses.length - 1)
+                        const Divider(
+                          height: 1,
+                          indent: AppSpacing.lg + 40 + AppSpacing.md,
+                          endIndent: AppSpacing.lg,
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
           if (visibleSettlements.isNotEmpty) ...[
             const SliverToBoxAdapter(
               child: LedgerSectionHeader(title: 'Settlement history'),
@@ -666,19 +727,17 @@ class _SurfaceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    return ClipRRect(
-      borderRadius: AppRadii.mdBorder,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: palette.surface,
-          borderRadius: AppRadii.mdBorder,
-          border: Border.all(color: palette.hairline, width: 1),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: children,
-        ),
+    return Material(
+      color: palette.surface,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadii.mdBorder,
+        side: BorderSide(color: palette.hairline, width: 1),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: children,
       ),
     );
   }
@@ -1228,6 +1287,132 @@ class _MemberBalanceRow extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _MemberExpenseRow extends StatelessWidget {
+  final MemberSpaceExpenseSummary summary;
+  final Person person;
+  final String currencyCode;
+  final bool isSelf;
+  final bool trimZeroDecimals;
+  final VoidCallback onTap;
+
+  const _MemberExpenseRow({
+    required this.summary,
+    required this.person,
+    required this.currencyCode,
+    required this.isSelf,
+    required this.trimZeroDecimals,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+    final countLabel = summary.expenseCount == 1
+        ? '1 expense'
+        : '${summary.expenseCount} expenses';
+    final paidFormatted =
+        Money(summary.totalPaidMinor, currencyCode).format(
+          trimZeroDecimals: trimZeroDecimals,
+        );
+    final subtitle = summary.totalPaidMinor > 0
+        ? '$countLabel • Paid $paidFormatted'
+        : countLabel;
+
+    return InkWell(
+      key: Key('member_expense_tile_${summary.personId}'),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.lg,
+          vertical: AppSpacing.md,
+        ),
+        child: Row(
+          children: [
+            PersonAvatar(
+              name: person.name,
+              colorKey: person.avatarColorKey,
+              isSelf: isSelf,
+              size: 40,
+            ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          person.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (isSelf) ...[
+                        const SizedBox(width: AppSpacing.xs + 2),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.accentSubtle,
+                            borderRadius: AppRadii.smBorder,
+                          ),
+                          child: Text(
+                            'You',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: palette.accent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: palette.inkSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: AppSpacing.md),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 120),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: AnimatedAmount(
+                  money: Money(summary.totalShareMinor, currencyCode),
+                  trimZeroDecimals: trimZeroDecimals,
+                  style: AppTypography.amountBody(palette),
+                ),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 18,
+              color: palette.inkMuted,
+            ),
+          ],
+        ),
       ),
     );
   }
