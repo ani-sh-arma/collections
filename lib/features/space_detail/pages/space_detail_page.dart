@@ -778,6 +778,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           space: space,
           peopleById: _peopleById,
           categoriesById: _categoriesById,
+          members: _members,
           settlementRepo: _settlementRepo,
           transactionRepo: _transactionRepo,
           selfPersonId: _selfPersonId,
