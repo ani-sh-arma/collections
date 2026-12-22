@@ -153,10 +153,17 @@ class _BalanceDetailsPageState extends State<BalanceDetailsPage> {
         trimZeroDecimals: widget.trimZeroDecimals,
       );
     } else {
-      summary = formatFullPaymentDetailsSummary(
-        space: widget.space,
+      final filtered = _filterFullPaymentDetails(
         traces: details.transactionTraces,
         settlements: details.settlements,
+        selectedPersonId: _selectedPersonId,
+        selfPersonId: widget.selfPersonId,
+        personName: _personName,
+      );
+      summary = formatFullPaymentDetailsSummary(
+        space: widget.space,
+        traces: filtered.traces,
+        settlements: filtered.settlements,
         peopleById: widget.peopleById,
         selfPersonId: widget.selfPersonId,
         trimZeroDecimals: widget.trimZeroDecimals,
@@ -979,6 +986,76 @@ class _SummaryLine extends StatelessWidget {
   }
 }
 
+({
+  List<String> participants,
+  String? activeFilter,
+  List<TransactionTransferTrace> traces,
+  List<Settlement> settlements,
+}) _filterFullPaymentDetails({
+  required List<TransactionTransferTrace> traces,
+  required List<Settlement> settlements,
+  required String? selectedPersonId,
+  required String selfPersonId,
+  required String Function(String personId) personName,
+}) {
+  final ids = <String>{};
+  for (final trace in traces) {
+    ids.addAll(trace.paidMinor.keys);
+    ids.addAll(trace.owedMinor.keys);
+    for (final ob in trace.obligations) {
+      ids
+        ..add(ob.fromPersonId)
+        ..add(ob.toPersonId);
+    }
+  }
+  for (final s in settlements) {
+    ids
+      ..add(s.fromPersonId)
+      ..add(s.toPersonId);
+  }
+
+  final participants = ids.toList()
+    ..sort((a, b) {
+      if (a == selfPersonId && b != selfPersonId) return -1;
+      if (b == selfPersonId && a != selfPersonId) return 1;
+      final nameCmp = personName(a)
+          .toLowerCase()
+          .compareTo(personName(b).toLowerCase());
+      return nameCmp != 0 ? nameCmp : a.compareTo(b);
+    });
+
+  final activeFilter =
+      selectedPersonId != null && participants.contains(selectedPersonId)
+          ? selectedPersonId
+          : null;
+
+  final filteredTraces = activeFilter == null
+      ? traces
+      : traces.where((trace) {
+          return trace.paidMinor.containsKey(activeFilter) ||
+              trace.owedMinor.containsKey(activeFilter) ||
+              trace.obligations.any(
+                (ob) =>
+                    ob.fromPersonId == activeFilter ||
+                    ob.toPersonId == activeFilter,
+              );
+        }).toList(growable: false);
+
+  final filteredSettlements = activeFilter == null
+      ? settlements
+      : settlements.where((s) {
+          return s.fromPersonId == activeFilter ||
+              s.toPersonId == activeFilter;
+        }).toList(growable: false);
+
+  return (
+    participants: participants,
+    activeFilter: activeFilter,
+    traces: filteredTraces,
+    settlements: filteredSettlements,
+  );
+}
+
 class _FullPaymentDetailsSection extends StatelessWidget {
   final List<TransactionTransferTrace> traces;
   final List<Settlement> settlements;
@@ -1003,61 +1080,19 @@ class _FullPaymentDetailsSection extends StatelessWidget {
     required this.onSelectPerson,
   });
 
-  List<String> _collectParticipantIds() {
-    final ids = <String>{};
-    for (final trace in traces) {
-      ids.addAll(trace.paidMinor.keys);
-      ids.addAll(trace.owedMinor.keys);
-      for (final ob in trace.obligations) {
-        ids
-          ..add(ob.fromPersonId)
-          ..add(ob.toPersonId);
-      }
-    }
-    for (final s in settlements) {
-      ids
-        ..add(s.fromPersonId)
-        ..add(s.toPersonId);
-    }
-
-    final sorted = ids.toList()
-      ..sort((a, b) {
-        if (a == selfPersonId && b != selfPersonId) return -1;
-        if (b == selfPersonId && a != selfPersonId) return 1;
-        final nameCmp = personName(a)
-            .toLowerCase()
-            .compareTo(personName(b).toLowerCase());
-        return nameCmp != 0 ? nameCmp : a.compareTo(b);
-      });
-    return sorted;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final participants = _collectParticipantIds();
-    final activeFilter =
-        selectedPersonId != null && participants.contains(selectedPersonId)
-            ? selectedPersonId
-            : null;
-
-    final filteredTraces = activeFilter == null
-        ? traces
-        : traces.where((trace) {
-            return trace.paidMinor.containsKey(activeFilter) ||
-                trace.owedMinor.containsKey(activeFilter) ||
-                trace.obligations.any(
-                  (ob) =>
-                      ob.fromPersonId == activeFilter ||
-                      ob.toPersonId == activeFilter,
-                );
-          }).toList(growable: false);
-
-    final filteredSettlements = activeFilter == null
-        ? settlements
-        : settlements.where((s) {
-            return s.fromPersonId == activeFilter ||
-                s.toPersonId == activeFilter;
-          }).toList(growable: false);
+    final filtered = _filterFullPaymentDetails(
+      traces: traces,
+      settlements: settlements,
+      selectedPersonId: selectedPersonId,
+      selfPersonId: selfPersonId,
+      personName: personName,
+    );
+    final participants = filtered.participants;
+    final activeFilter = filtered.activeFilter;
+    final filteredTraces = filtered.traces;
+    final filteredSettlements = filtered.settlements;
 
     final isEmpty = filteredTraces.isEmpty && filteredSettlements.isEmpty;
 

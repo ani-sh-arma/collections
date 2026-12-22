@@ -38,7 +38,9 @@ class _BudgetsTabState extends State<BudgetsTab> {
 
   late String _monthKey;
   StreamSubscription<List<BudgetWithSpent>>? _budgetSub;
+  StreamSubscription<bool>? _hasMonthlySub;
   List<BudgetWithSpent> _budgets = const [];
+  bool _hasMonthlyBudgets = false;
   bool _loading = true;
   Object? _error;
 
@@ -46,6 +48,7 @@ class _BudgetsTabState extends State<BudgetsTab> {
   void initState() {
     super.initState();
     _monthKey = widget.initialMonthKey ?? currentMonthKey();
+    _subscribeMonthlyPresence();
     _subscribe();
   }
 
@@ -55,8 +58,10 @@ class _BudgetsTabState extends State<BudgetsTab> {
     if (oldWidget.space.id != widget.space.id ||
         oldWidget.budgetRepo != widget.budgetRepo) {
       _dismissedIds.clear();
+      _hasMonthlyBudgets = false;
       _loading = true;
       _error = null;
+      _subscribeMonthlyPresence();
       _subscribe();
     }
   }
@@ -64,7 +69,20 @@ class _BudgetsTabState extends State<BudgetsTab> {
   @override
   void dispose() {
     _budgetSub?.cancel();
+    _hasMonthlySub?.cancel();
     super.dispose();
+  }
+
+  void _subscribeMonthlyPresence() {
+    _hasMonthlySub?.cancel();
+    _hasMonthlySub =
+        widget.budgetRepo.watchHasMonthlyBudgets(widget.space.id).listen(
+      (hasMonthly) {
+        if (!mounted || hasMonthly == _hasMonthlyBudgets) return;
+        setState(() => _hasMonthlyBudgets = hasMonthly);
+      },
+      onError: (_) {},
+    );
   }
 
   void _subscribe() {
@@ -200,6 +218,7 @@ class _BudgetsTabState extends State<BudgetsTab> {
         .toList(growable: false);
     final isPersonal = widget.space.kind == SpaceKind.personal;
     final showMonthSwitcher = isPersonal ||
+        _hasMonthlyBudgets ||
         visible.any((item) => item.budget.period == BudgetPeriod.monthly);
 
     return CustomScrollView(

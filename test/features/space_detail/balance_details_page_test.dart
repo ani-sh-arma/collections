@@ -14,6 +14,7 @@ import 'package:collections/features/common/date_labels.dart';
 import 'package:collections/features/space_detail/balances/balances.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/sqlite_test_helper.dart';
@@ -544,6 +545,93 @@ void main() {
         await pumpUntilFound(tester, find.text('Alice pays Charlie'));
         await tester.pumpAndSettle();
         expect(find.text('Mark settled'), findsNothing);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'Full details Copy summary respects active person filter chip',
+      (tester) async {
+        String? copiedText;
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+          if (call.method == 'Clipboard.setData') {
+            final args = call.arguments as Map<dynamic, dynamic>;
+            copiedText = args['text'] as String?;
+          }
+          return null;
+        });
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+        );
+
+        await saveExpense(
+          id: 'tx_dinner_copy',
+          title: 'Dinner',
+          totalMinor: 300000,
+          paidMinor: {bob.id: 300000},
+          owedMinor: {alice.id: 100000, bob.id: 100000, charlie.id: 100000},
+          occurredAtMs: baseMs,
+        );
+        await saveExpense(
+          id: 'tx_coffee_copy',
+          title: 'Coffee',
+          totalMinor: 40000,
+          paidMinor: {alice.id: 40000},
+          owedMinor: {alice.id: 20000, charlie.id: 20000},
+          occurredAtMs: baseMs + 3600000,
+        );
+        await settlementRepo.recordSettlement(
+          Settlement(
+            id: 'settle_ab_copy',
+            spaceId: tripSpace.id,
+            fromPersonId: alice.id,
+            toPersonId: bob.id,
+            amountMinor: 50000,
+            paymentMethod: PaymentMethod.upi,
+            note: 'Part 1',
+            settledAtMs: baseMs + 7200000,
+            sync: SyncMetadata.initial(nowMs: baseMs + 7200000),
+          ),
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            BalanceDetailsPage(
+              space: tripSpace,
+              peopleById: peopleById,
+              settlementRepo: settlementRepo,
+              selfPersonId: selfPersonId,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Full details'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('Full details'));
+        await tester.pumpAndSettle();
+
+        // With All selected, Copy summary includes both Dinner and Coffee.
+        await tester.tap(find.byTooltip('Copy summary'));
+        await tester.pumpAndSettle();
+        expect(copiedText, isNotNull);
+        expect(copiedText, contains('Dinner'));
+        expect(copiedText, contains('Coffee'));
+        expect(copiedText, contains('Alice paid Bob'));
+
+        // Filter to Bob -> Copy summary excludes Coffee (Alice & Charlie only).
+        copiedText = null;
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Bob'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byTooltip('Copy summary'));
+        await tester.pumpAndSettle();
+        expect(copiedText, isNotNull);
+        expect(copiedText, contains('Dinner'));
+        expect(copiedText, contains('Alice paid Bob'));
+        expect(copiedText, isNot(contains('Coffee')));
 
         await disposeWidgetTree(tester);
       },

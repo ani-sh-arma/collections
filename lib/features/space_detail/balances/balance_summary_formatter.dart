@@ -131,12 +131,13 @@ List<MemberSpaceExpenseSummary> computeMemberSpaceExpenses(
 
   final personIds = <String>{
     ...totalShare.keys,
+    ...totalPaid.keys,
     ...expenseCount.keys,
   };
 
   final summaries = [
     for (final id in personIds)
-      if ((totalShare[id] ?? 0) > 0 || (expenseCount[id] ?? 0) > 0)
+      if ((totalShare[id] ?? 0) > 0 || (totalPaid[id] ?? 0) > 0)
         MemberSpaceExpenseSummary(
           personId: id,
           totalShareMinor: totalShare[id] ?? 0,
@@ -148,6 +149,8 @@ List<MemberSpaceExpenseSummary> computeMemberSpaceExpenses(
   summaries.sort((a, b) {
     final shareCmp = b.totalShareMinor.compareTo(a.totalShareMinor);
     if (shareCmp != 0) return shareCmp;
+    final paidCmp = b.totalPaidMinor.compareTo(a.totalPaidMinor);
+    if (paidCmp != 0) return paidCmp;
     final nameCmp =
         nameOf(a.personId).toLowerCase().compareTo(nameOf(b.personId).toLowerCase());
     if (nameCmp != 0) return nameCmp;

@@ -1422,5 +1422,77 @@ void main() {
         await disposeWidgetTree(tester);
       },
     );
+
+    testWidgets(
+      'keeps month switcher visible when navigating away from a month with a monthly budget',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final sync = SyncMetadata.initial(nowMs: now);
+        final tripSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_trip_monthly_nav',
+            title: 'June Trip',
+            kind: SpaceKind.split,
+            currencyCode: 'INR',
+            dateMs: now,
+            enabledModules: {
+              SpaceModule.activity,
+              SpaceModule.balances,
+              SpaceModule.budgets,
+            },
+            sync: sync,
+          ),
+          memberPersonIds: [selfPersonId],
+        );
+
+        await budgetRepo.saveBudget(
+          Budget(
+            id: 'budget_june_monthly',
+            spaceId: tripSpace.id,
+            limitMinor: 500000,
+            period: BudgetPeriod.monthly,
+            monthKey: '2026-06',
+            sync: sync,
+          ),
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            Scaffold(
+              body: BudgetsTab(
+                space: tripSpace,
+                categoriesById: const {},
+                budgetRepo: budgetRepo,
+                initialMonthKey: '2026-06',
+              ),
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Overall budget'));
+        await tester.pumpAndSettle();
+
+        expect(find.byTooltip('Previous month'), findsOneWidget);
+        expect(find.byTooltip('Next month'), findsOneWidget);
+        expect(find.text('Overall budget'), findsOneWidget);
+
+        // Advance to July (no monthly budgets in 2026-07).
+        await tester.tap(find.byTooltip('Next month'));
+        await pumpUntilFound(tester, find.text('No budgets yet'));
+        await tester.pumpAndSettle();
+
+        expect(find.byTooltip('Previous month'), findsOneWidget);
+        expect(find.byTooltip('Next month'), findsOneWidget);
+
+        // Navigate back to June and verify the budget reappears.
+        await tester.tap(find.byTooltip('Previous month'));
+        await pumpUntilFound(tester, find.text('Overall budget'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Overall budget'), findsOneWidget);
+
+        await disposeWidgetTree(tester);
+      },
+    );
   });
 }
