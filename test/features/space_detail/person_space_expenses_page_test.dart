@@ -235,6 +235,72 @@ void main() {
     });
   });
 
+  group('computeMemberSpaceExpenses', () {
+    test('includes payer with zero share alongside split beneficiary', () {
+      final sync = SyncMetadata.initial(nowMs: nowMs);
+      final tx = LedgerTransaction(
+        id: 'tx_paid_for_bob',
+        spaceId: tripSpace.id,
+        title: 'Gift for Bob',
+        type: TransactionType.expense,
+        amountMinor: 50000,
+        currencyCode: 'INR',
+        paymentMethod: PaymentMethod.upi,
+        splitMode: SplitMode.exact,
+        occurredAtMs: nowMs,
+        sync: sync,
+      );
+
+      final summaries = computeMemberSpaceExpenses(
+        [
+          TransactionWithDetails(
+            transaction: tx,
+            payments: [
+              TransactionPayment(
+                id: 'pay_alice',
+                transactionId: tx.id,
+                personId: alice.id,
+                amountMinor: 50000,
+                sync: sync,
+              ),
+            ],
+            splits: [
+              TransactionSplit(
+                id: 'split_bob',
+                transactionId: tx.id,
+                personId: bob.id,
+                shareMinor: 50000,
+                inputValue: 50000,
+                sync: sync,
+              ),
+            ],
+          ),
+        ],
+        peopleById: peopleById,
+        selfPersonId: selfPersonId,
+      );
+
+      expect(summaries, hasLength(2));
+      expect(
+        summaries,
+        containsAllInOrder([
+          MemberSpaceExpenseSummary(
+            personId: bob.id,
+            totalShareMinor: 50000,
+            totalPaidMinor: 0,
+            expenseCount: 1,
+          ),
+          MemberSpaceExpenseSummary(
+            personId: alice.id,
+            totalShareMinor: 0,
+            totalPaidMinor: 50000,
+            expenseCount: 0,
+          ),
+        ]),
+      );
+    });
+  });
+
   group('PersonSpaceExpensesPage', () {
     testWidgets(
       'lists unequal splits, multi-payer, and unsplit expenses, excludes 0-share and pool/income txs',

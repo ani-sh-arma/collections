@@ -10,6 +10,9 @@ abstract interface class BudgetRepository {
     required String monthKey,
   });
 
+  /// Watches whether [spaceId] has any non-deleted `monthly` budget across any month.
+  Stream<bool> watchHasMonthlyBudgets(String spaceId);
+
   /// Atomically creates or updates [budget] in an unlocked space.
   Future<Budget> saveBudget(Budget budget);
 

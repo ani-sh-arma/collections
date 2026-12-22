@@ -48,6 +48,19 @@ class DriftBudgetRepository implements BudgetRepository {
   }
 
   @override
+  Stream<bool> watchHasMonthlyBudgets(String spaceId) {
+    final query = _db.select(_db.budgets)
+      ..where(
+        (b) =>
+            b.spaceId.equals(spaceId) &
+            b.period.equals(BudgetPeriod.monthly.name) &
+            b.deletedAt.isNull(),
+      )
+      ..limit(1);
+    return query.watch().map((rows) => rows.isNotEmpty);
+  }
+
+  @override
   Future<Budget> saveBudget(Budget budget) async {
     if (budget.limitMinor < 0) {
       throw const DomainValidationException(
