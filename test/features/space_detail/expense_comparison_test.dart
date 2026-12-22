@@ -45,6 +45,7 @@ void main() {
     required String title,
     required int amountMinor,
     TransactionType type = TransactionType.expense,
+    SplitMode splitMode = SplitMode.exact,
     Map<String, int> paid = const {},
     Map<String, int> shares = const {},
     int? occurredAtMs,
@@ -60,7 +61,7 @@ void main() {
         amountMinor: amountMinor,
         currencyCode: 'INR',
         paymentMethod: PaymentMethod.upi,
-        splitMode: SplitMode.exact,
+        splitMode: splitMode,
         occurredAtMs: ts,
         sync: txSync,
       ),
@@ -283,6 +284,7 @@ void main() {
           id: 'tx_tea',
           title: 'Tea & snacks',
           amountMinor: 10000,
+          splitMode: SplitMode.equal,
           paid: {alice.id: 10000},
           shares: {self.id: 3334, alice.id: 3333, bob.id: 3333},
         ),
@@ -321,6 +323,72 @@ void main() {
       expect(byPerson[bob.id]!.commonMinor, 3333);
       expect(result.maxPersonTotalMinor, 3334);
       expect(result.minPersonTotalMinor, 3333);
+    });
+
+    test('3-person exact split with 1-paisa difference is classified as Varying', () {
+      final txs = [
+        makeTx(
+          id: 'tx_exact_diff',
+          title: 'Manual split snacks',
+          amountMinor: 10000,
+          splitMode: SplitMode.exact,
+          paid: {alice.id: 10000},
+          shares: {self.id: 3334, alice.id: 3333, bob.id: 3333},
+        ),
+      ];
+
+      final result = computeExpenseComparison(
+        txs,
+        peopleById: peopleById,
+        spaceMembers: [self, alice, bob],
+      );
+
+      expect(result.commonExpenses, isEmpty);
+      expect(result.varyingExpenses, hasLength(1));
+      expect(result.varyingExpenses.single.transaction.id, 'tx_exact_diff');
+      expect(result.hasCommonRoundingDifference, isFalse);
+      expect(result.hasDifference, isTrue);
+
+      final summary = formatExpenseComparisonSummary(
+        space: tripSpace,
+        comparison: result,
+        peopleById: peopleById,
+      );
+      expect(
+        summary,
+        isNot(
+          contains(
+            'All expenses are equally split (minor rounding differences only).',
+          ),
+        ),
+      );
+      expect(summary, contains('Expenses creating differences'));
+      expect(summary, contains('Manual split snacks'));
+    });
+
+    test('3-person exact split with identical shares is classified as Common', () {
+      final txs = [
+        makeTx(
+          id: 'tx_exact_equal',
+          title: 'Exact equal dinner',
+          amountMinor: 15000,
+          splitMode: SplitMode.exact,
+          paid: {self.id: 15000},
+          shares: {self.id: 5000, alice.id: 5000, bob.id: 5000},
+        ),
+      ];
+
+      final result = computeExpenseComparison(
+        txs,
+        peopleById: peopleById,
+        spaceMembers: [self, alice, bob],
+      );
+
+      expect(result.commonExpenses, hasLength(1));
+      expect(result.commonExpenses.single.isPerPersonExact, isTrue);
+      expect(result.hasCommonRoundingDifference, isFalse);
+      expect(result.varyingExpenses, isEmpty);
+      expect(result.hasDifference, isFalse);
     });
 
     test('all-equal trip has empty varyingExpenses and hasDifference is false', () {
@@ -596,6 +664,7 @@ void main() {
             id: 'tx_tea',
             title: 'Tea & snacks',
             amountMinor: 10000,
+            splitMode: SplitMode.equal,
             paid: {alice.id: 10000},
             shares: {self.id: 3334, alice.id: 3333, bob.id: 3333},
           ),

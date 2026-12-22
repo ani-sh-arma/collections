@@ -542,6 +542,59 @@ void main() {
     },
   );
 
+  testWidgets(
+    '3-person exact split with 1-paisa difference is shown as causing a difference, not rounding',
+    (tester) async {
+      final threeMembers = [self, alice, bob];
+      final threePeopleById = {for (final p in threeMembers) p.id: p};
+
+      await addExpense(
+        id: 'tx_tea_exact',
+        title: 'Tea & snacks (exact)',
+        payerId: alice.id,
+        splitMode: SplitMode.exact,
+        sharesMinor: {
+          self.id: 3334,
+          alice.id: 3333,
+          bob.id: 3333,
+        },
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          CompareExpensesPage(
+            space: tripSpace,
+            peopleById: threePeopleById,
+            members: threeMembers,
+            transactionRepo: txRepo,
+            selfPersonId: selfPersonId,
+          ),
+        ),
+      );
+
+      await pumpUntilFound(tester, find.text('What caused the difference (1)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Equally split (rounding difference)'), findsNothing);
+      expect(find.text('Everyone spent equally'), findsNothing);
+      expect(find.text('What caused the difference (1)'), findsOneWidget);
+
+      final verticalScrollable = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
+      await tester.scrollUntilVisible(
+        find.text('Tea & snacks (exact)'),
+        200,
+        scrollable: verticalScrollable,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Tea & snacks (exact)'), findsOneWidget);
+
+      await disposeWidgetTree(tester);
+    },
+  );
+
   testWidgets('empty space shows No expenses to compare state', (tester) async {
     await tester.pumpWidget(
       wrap(
