@@ -295,6 +295,8 @@ void main() {
       );
 
       expect(result.commonExpenses, hasLength(1));
+      expect(result.commonExpenses.single.isPerPersonExact, isFalse);
+      expect(result.hasCommonRoundingDifference, isTrue);
       expect(result.varyingExpenses, isEmpty);
       expect(result.commonTotalMinor, 10000);
       expect(result.commonPerPersonMinor, 3333);
@@ -346,6 +348,11 @@ void main() {
       );
 
       expect(result.commonExpenses, hasLength(2));
+      expect(result.hasCommonRoundingDifference, isFalse);
+      expect(
+        result.commonExpenses.every((item) => item.isPerPersonExact),
+        isTrue,
+      );
       expect(result.varyingExpenses, isEmpty);
       expect(result.hasDifference, isFalse);
       expect(result.commonTotalMinor, 1500000);
@@ -580,6 +587,41 @@ void main() {
       );
       expect(emptyText, contains('Goa Trip'));
       expect(emptyText, contains('No expenses yet.'));
+    });
+
+    test('marks rounded per-person average and explains rounding-only differences', () {
+      final roundingComparison = computeExpenseComparison(
+        [
+          makeTx(
+            id: 'tx_tea',
+            title: 'Tea & snacks',
+            amountMinor: 10000,
+            paid: {alice.id: 10000},
+            shares: {self.id: 3334, alice.id: 3333, bob.id: 3333},
+          ),
+        ],
+        peopleById: peopleById,
+        spaceMembers: [self, alice, bob],
+      );
+
+      final text = formatExpenseComparisonSummary(
+        space: tripSpace,
+        comparison: roundingComparison,
+        peopleById: peopleById,
+      );
+
+      expect(
+        text,
+        contains(
+          'Equally shared by everyone: ~₹33.33/person (Total ₹100 across 1 expense)',
+        ),
+      );
+      expect(
+        text,
+        contains(
+          'All expenses are equally split (minor rounding differences only).',
+        ),
+      );
     });
   });
 }

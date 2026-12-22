@@ -19,6 +19,13 @@ class CommonExpenseItem extends Equatable {
     required this.paidByPerson,
   });
 
+  bool get isPerPersonExact {
+    final values = sharesByPerson.values;
+    if (values.isEmpty) return true;
+    final first = values.first;
+    return values.every((share) => share == first);
+  }
+
   @override
   List<Object?> get props => [
     transaction,
@@ -122,6 +129,17 @@ class ExpenseComparisonResult extends Equatable {
   });
 
   bool get hasDifference => maxPersonTotalMinor > minPersonTotalMinor;
+
+  bool get hasCommonRoundingDifference {
+    if (personComparisons.length < 2) return false;
+    var minCommon = personComparisons.first.commonMinor;
+    var maxCommon = minCommon;
+    for (final person in personComparisons.skip(1)) {
+      if (person.commonMinor < minCommon) minCommon = person.commonMinor;
+      if (person.commonMinor > maxCommon) maxCommon = person.commonMinor;
+    }
+    return minCommon != maxCommon;
+  }
 
   @override
   List<Object?> get props => [
@@ -461,10 +479,11 @@ String formatExpenseComparisonSummary({
   final commonCountLabel = comparison.commonExpenses.length == 1
       ? '1 expense'
       : '${comparison.commonExpenses.length} expenses';
+  final approxPrefix = comparison.hasCommonRoundingDifference ? '~' : '';
   lines
     ..add('')
     ..add(
-      'Equally shared by everyone: ${fmt(comparison.commonPerPersonMinor)}/person '
+      'Equally shared by everyone: $approxPrefix${fmt(comparison.commonPerPersonMinor)}/person '
       '(Total ${fmt(comparison.commonTotalMinor)} across $commonCountLabel)',
     );
 
@@ -487,7 +506,11 @@ String formatExpenseComparisonSummary({
     ..add('Expenses creating differences');
 
   if (comparison.varyingExpenses.isEmpty) {
-    lines.add('All expenses are equally shared.');
+    lines.add(
+      comparison.hasDifference
+          ? 'All expenses are equally split (minor rounding differences only).'
+          : 'All expenses are equally shared.',
+    );
   } else {
     for (final item in comparison.varyingExpenses) {
       final dateLabel = formatShortDate(item.transaction.occurredAtMs);

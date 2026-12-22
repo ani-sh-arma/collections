@@ -313,6 +313,10 @@ class _CompareExpensesPageState extends State<CompareExpensesPage> {
             sliver: SliverToBoxAdapter(
               child: _AllEqualCard(
                 participantCount: comparison.participantIds.length,
+                hasRoundingDifference: comparison.hasDifference,
+                maxSpreadMinor:
+                    comparison.maxPersonTotalMinor - comparison.minPersonTotalMinor,
+                formatAmount: _fmt,
               ),
             ),
           )
@@ -485,15 +489,39 @@ class _CommonExpensesHeroCard extends StatelessWidget {
                             FittedBox(
                               fit: BoxFit.scaleDown,
                               alignment: Alignment.centerLeft,
-                              child: AnimatedAmount(
-                                money: Money(
-                                  comparison.commonPerPersonMinor,
-                                  currencyCode,
-                                ),
-                                trimZeroDecimals: trimZeroDecimals,
-                                style: AppTypography.amountLarge(palette),
-                                color: palette.accent,
-                              ),
+                              child: comparison.hasCommonRoundingDifference
+                                  ? Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          '~',
+                                          style:
+                                              AppTypography.amountLarge(palette)
+                                                  .copyWith(
+                                            color: palette.accent,
+                                          ),
+                                        ),
+                                        AnimatedAmount(
+                                          money: Money(
+                                            comparison.commonPerPersonMinor,
+                                            currencyCode,
+                                          ),
+                                          trimZeroDecimals: trimZeroDecimals,
+                                          style:
+                                              AppTypography.amountLarge(palette),
+                                          color: palette.accent,
+                                        ),
+                                      ],
+                                    )
+                                  : AnimatedAmount(
+                                      money: Money(
+                                        comparison.commonPerPersonMinor,
+                                        currencyCode,
+                                      ),
+                                      trimZeroDecimals: trimZeroDecimals,
+                                      style: AppTypography.amountLarge(palette),
+                                      color: palette.accent,
+                                    ),
                             ),
                             Padding(
                               padding: const EdgeInsets.only(bottom: 3),
@@ -677,7 +705,7 @@ class _CommonExpenseRow extends StatelessWidget {
               ),
               const SizedBox(height: 2),
               Text(
-                '${formatAmount(perPersonMinor)} each',
+                '${item.isPerPersonExact ? '' : '~'}${formatAmount(perPersonMinor)} each',
                 style: theme.textTheme.labelSmall
                     ?.copyWith(color: palette.inkMuted)
                     .tabular,
@@ -1043,13 +1071,27 @@ class _CompactBadge extends StatelessWidget {
 
 class _AllEqualCard extends StatelessWidget {
   final int participantCount;
+  final bool hasRoundingDifference;
+  final int maxSpreadMinor;
+  final String Function(int minor) formatAmount;
 
-  const _AllEqualCard({required this.participantCount});
+  const _AllEqualCard({
+    required this.participantCount,
+    required this.hasRoundingDifference,
+    required this.maxSpreadMinor,
+    required this.formatAmount,
+  });
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
     final theme = Theme.of(context);
+    final title = hasRoundingDifference
+        ? 'Equally split (rounding difference)'
+        : 'Everyone spent equally';
+    final subtitle = hasRoundingDifference
+        ? 'All expenses were split equally among all $participantCount participants; the ${formatAmount(maxSpreadMinor)} difference is from rounding remainders.'
+        : 'All expenses in this space were split equally among all $participantCount participants.';
 
     return Material(
       color: palette.surface,
@@ -1082,12 +1124,12 @@ class _AllEqualCard extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    'Everyone spent equally',
+                    title,
                     style: theme.textTheme.titleSmall,
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'All expenses in this space were split equally among all $participantCount participants.',
+                    subtitle,
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: palette.inkSecondary,
                     ),
