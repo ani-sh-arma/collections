@@ -469,6 +469,7 @@ void main() {
 
     expect(find.text('What caused the difference (0)'), findsOneWidget);
     expect(find.text('Everyone spent equally'), findsOneWidget);
+    expect(find.text('~'), findsNothing);
     expect(
       find.text(
         'All expenses in this space were split equally among all 4 participants.',
@@ -478,6 +479,68 @@ void main() {
 
     await disposeWidgetTree(tester);
   });
+
+  testWidgets(
+    '3-person remainder equal split shows approximate prefix and rounding-difference copy',
+    (tester) async {
+      final threeMembers = [self, alice, bob];
+      final threePeopleById = {for (final p in threeMembers) p.id: p};
+
+      await addExpense(
+        id: 'tx_tea_rounding',
+        title: 'Tea & snacks',
+        payerId: alice.id,
+        splitMode: SplitMode.equal,
+        sharesMinor: {
+          self.id: 3334,
+          alice.id: 3333,
+          bob.id: 3333,
+        },
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          CompareExpensesPage(
+            space: tripSpace,
+            peopleById: threePeopleById,
+            members: threeMembers,
+            transactionRepo: txRepo,
+            selfPersonId: selfPersonId,
+          ),
+        ),
+      );
+
+      await pumpUntilFound(tester, find.text('Equally shared by everyone'));
+      await tester.pumpAndSettle();
+
+      // Hero card marks the rounded average with ~.
+      expect(find.text('~'), findsOneWidget);
+      expect(find.bySemanticsLabel('₹33.33'), findsOneWidget);
+
+      // Expanded common row also marks the per-person share with ~.
+      await tester.tap(find.byKey(const Key('compare_common_expand_button')));
+      await tester.pumpAndSettle();
+      expect(find.text('~₹33.33 each'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Equally split (rounding difference)'),
+        200,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('What caused the difference (0)'), findsOneWidget);
+      expect(find.text('Everyone spent equally'), findsNothing);
+      expect(find.text('Equally split (rounding difference)'), findsOneWidget);
+      expect(
+        find.text(
+          'All expenses were split equally among all 3 participants; the ₹0.01 difference is from rounding remainders.',
+        ),
+        findsOneWidget,
+      );
+
+      await disposeWidgetTree(tester);
+    },
+  );
 
   testWidgets('empty space shows No expenses to compare state', (tester) async {
     await tester.pumpWidget(
