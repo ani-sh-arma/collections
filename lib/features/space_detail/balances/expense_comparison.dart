@@ -197,8 +197,11 @@ String _displayNameOf(
 }
 
 /// Computes a comparison separating common (equally split among all
-/// participants, within ±1 minor unit) expenses from varying/individual
-/// expenses.
+/// participants) expenses from varying/individual expenses.
+///
+/// A ±1 minor-unit rounding tolerance is applied only to [SplitMode.equal]
+/// expenses; other split modes require exact equality across all participants
+/// to be classified as common.
 ExpenseComparisonResult computeExpenseComparison(
   List<TransactionWithDetails> transactions, {
   required Map<String, Person> peopleById,
@@ -295,7 +298,11 @@ ExpenseComparisonResult computeExpenseComparison(
         if (share < minShare) minShare = share;
         if (share > maxShare) maxShare = share;
       }
-      isCommon = (maxShare - minShare) <= 1;
+      final allowRoundingRemainder =
+          entry.transaction.splitMode == SplitMode.equal;
+      isCommon = allowRoundingRemainder
+          ? (maxShare - minShare) <= 1
+          : maxShare == minShare;
     }
 
     if (isCommon) {
