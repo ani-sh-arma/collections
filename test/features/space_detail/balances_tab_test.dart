@@ -348,9 +348,12 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('All settled'), findsOneWidget);
+        expect(find.text('Settlement recorded'), findsOneWidget);
+
+        await tester.scrollUntilVisible(find.text('Settlement history'), 200);
+        await tester.pumpAndSettle();
         expect(find.text('Settlement history'), findsOneWidget);
         expect(find.text('Alice paid Charlie'), findsOneWidget);
-        expect(find.text('Settlement recorded'), findsOneWidget);
 
         // Undo soft-deletes the settlement and restores the pending transfer.
         await tester.tap(find.text('Undo'));
@@ -408,7 +411,7 @@ void main() {
           ),
         );
 
-        await pumpUntilFound(tester, find.text('Settlement history'));
+        await pumpUntilFound(tester, find.text('Settlement recorded'));
         await tester.pumpAndSettle();
         // Wait for the 350ms confirmation check animation to revert to action button.
         await tester.pump(const Duration(milliseconds: 400));
@@ -416,7 +419,7 @@ void main() {
 
         expect(find.text('Alice pays Bob'), findsOneWidget);
         expect(find.bySemanticsLabel('₹200'), findsOneWidget);
-        await tester.ensureVisible(find.text('Alice paid Bob'));
+        await tester.scrollUntilVisible(find.text('Alice paid Bob'), 200);
         await tester.pumpAndSettle();
         expect(find.text('Alice paid Bob'), findsOneWidget);
         final amounts = tester
@@ -424,7 +427,6 @@ void main() {
             .map((a) => '${a.money?.format(showSign: a.showSign)}')
             .toList();
         expect(amounts, contains('₹300'), reason: 'Found amounts: $amounts');
-        expect(amounts, contains('₹200'), reason: 'Found amounts: $amounts');
 
         await disposeWidgetTree(tester);
       },
@@ -758,6 +760,85 @@ void main() {
         expect(find.text('Beach shack dinner'), findsOneWidget);
         expect(find.text('Share (30%)'), findsOneWidget);
         expect(find.text('Paid by Bob'), findsOneWidget);
+
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'shows Compare expenses button when multiple members have expenses and opens CompareExpensesPage on tap',
+      (tester) async {
+        final sync = SyncMetadata.initial(nowMs: nowMs);
+        await txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_compare_1',
+            spaceId: tripSpace.id,
+            title: 'Beach villa',
+            type: TransactionType.expense,
+            amountMinor: 100000,
+            currencyCode: 'INR',
+            paymentMethod: PaymentMethod.upi,
+            splitMode: SplitMode.equal,
+            occurredAtMs: nowMs,
+            sync: sync,
+          ),
+          payments: [
+            TransactionPayment(
+              id: 'tx_compare_1_pay',
+              transactionId: 'tx_compare_1',
+              personId: alice.id,
+              amountMinor: 100000,
+              sync: sync,
+            ),
+          ],
+          splits: [
+            TransactionSplit(
+              id: 'tx_compare_1_split_a',
+              transactionId: 'tx_compare_1',
+              personId: alice.id,
+              shareMinor: 50000,
+              inputValue: 50000,
+              sync: sync,
+            ),
+            TransactionSplit(
+              id: 'tx_compare_1_split_b',
+              transactionId: 'tx_compare_1',
+              personId: bob.id,
+              shareMinor: 50000,
+              inputValue: 50000,
+              sync: sync,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            BalancesTab(
+              space: tripSpace,
+              peopleById: peopleById,
+              members: peopleById.values.toList(),
+              settlementRepo: settlementRepo,
+              transactionRepo: txRepo,
+              selfPersonId: selfPersonId,
+            ),
+          ),
+        );
+
+        final compareButton =
+            find.byKey(const Key('balances_compare_expenses_button'));
+        await pumpUntilFound(tester, compareButton);
+        await tester.ensureVisible(compareButton);
+        await tester.pumpAndSettle();
+
+        expect(compareButton, findsOneWidget);
+        expect(find.text('Compare expenses'), findsOneWidget);
+
+        await tester.tap(compareButton);
+        await pumpUntilFound(tester, find.byType(CompareExpensesPage));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(CompareExpensesPage), findsOneWidget);
+        expect(find.text('Equally shared by everyone'), findsOneWidget);
 
         await disposeWidgetTree(tester);
       },

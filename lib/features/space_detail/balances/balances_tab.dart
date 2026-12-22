@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 
 import 'balance_details_page.dart';
 import 'balance_summary_formatter.dart';
+import 'compare_expenses_page.dart';
 import 'person_space_expenses_page.dart';
 import 'space_settle_sheet.dart';
 
@@ -23,6 +24,7 @@ class BalancesTab extends StatefulWidget {
   final Space space;
   final Map<String, Person> peopleById;
   final Map<String, Category> categoriesById;
+  final List<Person> members;
   final SettlementRepository settlementRepo;
   final TransactionRepository transactionRepo;
   final String selfPersonId;
@@ -35,6 +37,7 @@ class BalancesTab extends StatefulWidget {
     required this.space,
     required this.peopleById,
     this.categoriesById = const {},
+    this.members = const [],
     required this.settlementRepo,
     required this.transactionRepo,
     this.selfPersonId = seed.selfPersonId,
@@ -290,6 +293,24 @@ class _BalancesTabState extends State<BalancesTab> {
           person: _resolvePerson(personId),
           peopleById: widget.peopleById,
           categoriesById: widget.categoriesById,
+          transactionRepo: widget.transactionRepo,
+          selfPersonId: widget.selfPersonId,
+          trimZeroDecimals: widget.trimZeroDecimals,
+        ),
+      ),
+    );
+  }
+
+  void _openCompareExpenses() {
+    unawaited(AppHaptics.selection());
+    Navigator.of(context).push(
+      SharedAxisRoute<void>(
+        direction: SharedAxisDirection.horizontal,
+        builder: (_) => CompareExpensesPage(
+          space: widget.space,
+          peopleById: widget.peopleById,
+          categoriesById: widget.categoriesById,
+          members: widget.members,
           transactionRepo: widget.transactionRepo,
           selfPersonId: widget.selfPersonId,
           trimZeroDecimals: widget.trimZeroDecimals,
@@ -652,6 +673,27 @@ class _BalancesTabState extends State<BalancesTab> {
                 ),
               ),
             ),
+            if (memberExpenses.length >= 2 ||
+                (widget.members.length >= 2 && memberExpenses.isNotEmpty))
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  AppSpacing.sm,
+                  AppSpacing.lg,
+                  0,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: OutlinedButton.icon(
+                    key: const Key('balances_compare_expenses_button'),
+                    onPressed: _openCompareExpenses,
+                    icon: const Icon(Icons.compare_arrows_rounded, size: 18),
+                    label: const Text('Compare expenses'),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(44),
+                    ),
+                  ),
+                ),
+              ),
           ],
           if (visibleSettlements.isNotEmpty) ...[
             const SliverToBoxAdapter(
