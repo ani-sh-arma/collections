@@ -9,7 +9,15 @@ T enumFromName<T extends Enum>(Iterable<T> values, Object? raw, T fallback) {
   return fallback;
 }
 
-enum SpaceModule { activity, balances, sheet, plan, budgets, insights }
+enum SpaceModule {
+  activity,
+  balances,
+  statements,
+  sheet,
+  plan,
+  budgets,
+  insights,
+}
 
 enum SpaceKind {
   personal,
@@ -23,9 +31,17 @@ enum SpaceKind {
       SpaceModule.budgets,
       SpaceModule.insights,
     },
-    SpaceKind.split => {SpaceModule.activity, SpaceModule.balances},
+    SpaceKind.split => {
+      SpaceModule.activity,
+      SpaceModule.balances,
+      SpaceModule.statements,
+    },
     SpaceKind.collection => {SpaceModule.sheet},
-    SpaceKind.plan => {SpaceModule.plan, SpaceModule.activity},
+    SpaceKind.plan => {
+      SpaceModule.plan,
+      SpaceModule.activity,
+      SpaceModule.statements,
+    },
   };
 }
 

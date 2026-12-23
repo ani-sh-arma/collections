@@ -579,8 +579,15 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Default kind is Split -> Activity & Balances are Recommended (2 badges).
-      expect(find.text('Recommended'), findsNWidgets(2));
+      // Default kind is Split -> Activity, Balances & Statements are Recommended (3 badges).
+      expect(find.text('Recommended'), findsNWidgets(3));
+      expect(find.text('Statements'), findsOneWidget);
+      expect(
+        find.text(
+          'Visual per-member expense charts, balance math & shareable reports',
+        ),
+        findsOneWidget,
+      );
       expect(
         find.text('Chanda & upfront pool collection table (feeds Pool fund)'),
         findsOneWidget,
@@ -589,6 +596,136 @@ void main() {
         find.text('Pre-trip/event checklist with estimates vs actual spend'),
         findsOneWidget,
       );
+
+      await disposeWidgetTree(tester);
+    });
+
+    testWidgets(
+        'enables Statements by default for Split and Plan and persists it',
+        (tester) async {
+      Space? savedSplit;
+      Space? savedPlan;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  FilledButton(
+                    onPressed: () async {
+                      savedSplit = await showCreateSpaceSheet(
+                        context,
+                        spaceRepository: spaceRepo,
+                        personRepository: personRepo,
+                        sheetRepository: sheetRepo,
+                        preferencesRepository: prefsRepo,
+                      );
+                    },
+                    child: const Text('New split'),
+                  ),
+                  FilledButton(
+                    onPressed: () async {
+                      savedPlan = await showCreateSpaceSheet(
+                        context,
+                        spaceRepository: spaceRepo,
+                        personRepository: personRepo,
+                        sheetRepository: sheetRepo,
+                        preferencesRepository: prefsRepo,
+                      );
+                    },
+                    child: const Text('New plan'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1. Default kind is Split: Statements toggle is ON with Recommended badge.
+      await tester.tap(find.text('New split'));
+      await tester.pumpAndSettle();
+
+      final splitStatementsToggle =
+          find.byKey(const Key('module_toggle_statements'));
+      await tester.ensureVisible(splitStatementsToggle);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Checkbox>(
+              find.descendant(
+                of: splitStatementsToggle,
+                matching: find.byType(Checkbox),
+              ),
+            )
+            .value,
+        isTrue,
+      );
+      expect(
+        find.descendant(
+          of: splitStatementsToggle,
+          matching: find.text('Recommended'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Recommended'), findsNWidgets(3));
+
+      final splitTitle = find.widgetWithText(TextField, 'Name');
+      await tester.ensureVisible(splitTitle);
+      await tester.enterText(splitTitle, 'Weekend Trip');
+      final splitSave = find.widgetWithText(FilledButton, 'Create space');
+      await tester.ensureVisible(splitSave);
+      await tester.tap(splitSave);
+      await tester.pumpAndSettle();
+
+      expect(savedSplit, isNotNull);
+      expect(savedSplit!.kind, SpaceKind.split);
+      expect(savedSplit!.enabledModules, contains(SpaceModule.statements));
+
+      // 2. Switching to Plan: Statements toggle stays ON with Recommended badge.
+      await tester.tap(find.text('New plan'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Plan').first);
+      await tester.pumpAndSettle();
+
+      final planStatementsToggle =
+          find.byKey(const Key('module_toggle_statements'));
+      await tester.ensureVisible(planStatementsToggle);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Checkbox>(
+              find.descendant(
+                of: planStatementsToggle,
+                matching: find.byType(Checkbox),
+              ),
+            )
+            .value,
+        isTrue,
+      );
+      expect(
+        find.descendant(
+          of: planStatementsToggle,
+          matching: find.text('Recommended'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Recommended'), findsNWidgets(3));
+
+      final planTitle = find.widgetWithText(TextField, 'Name');
+      await tester.ensureVisible(planTitle);
+      await tester.enterText(planTitle, 'Annual Event');
+      final planSave = find.widgetWithText(FilledButton, 'Create space');
+      await tester.ensureVisible(planSave);
+      await tester.tap(planSave);
+      await tester.pumpAndSettle();
+
+      expect(savedPlan, isNotNull);
+      expect(savedPlan!.kind, SpaceKind.plan);
+      expect(savedPlan!.enabledModules, contains(SpaceModule.statements));
 
       await disposeWidgetTree(tester);
     });

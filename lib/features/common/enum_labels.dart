@@ -35,6 +35,7 @@ extension SpaceModuleLabelX on SpaceModule {
   String get label => switch (this) {
         SpaceModule.activity => 'Activity',
         SpaceModule.balances => 'Balances',
+        SpaceModule.statements => 'Statements',
         SpaceModule.sheet => 'Sheet',
         SpaceModule.plan => 'Plan',
         SpaceModule.budgets => 'Budgets',
@@ -45,6 +46,8 @@ extension SpaceModuleLabelX on SpaceModule {
         SpaceModule.activity => 'Log expenses, income, and pool entries',
         SpaceModule.balances =>
           'Who owes whom, simplified settlements & member shares',
+        SpaceModule.statements =>
+          'Visual per-member expense charts, balance math & shareable reports',
         SpaceModule.sheet =>
           'Chanda & upfront pool collection table (feeds Pool fund)',
         SpaceModule.plan =>

@@ -77,6 +77,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
   static const List<SpaceModule> _canonicalModuleOrder = [
     SpaceModule.activity,
     SpaceModule.balances,
+    SpaceModule.statements,
     SpaceModule.sheet,
     SpaceModule.plan,
     SpaceModule.budgets,
@@ -87,6 +88,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     SpaceModule.plan,
     SpaceModule.activity,
     SpaceModule.balances,
+    SpaceModule.statements,
     SpaceModule.sheet,
     SpaceModule.budgets,
     SpaceModule.insights,
@@ -96,6 +98,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
     SpaceModule.sheet,
     SpaceModule.activity,
     SpaceModule.balances,
+    SpaceModule.statements,
     SpaceModule.plan,
     SpaceModule.budgets,
     SpaceModule.insights,
@@ -701,7 +704,7 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
           tooltip: 'Add row',
           child: const Icon(Icons.add_rounded),
         ),
-      SpaceModule.insights => null,
+      SpaceModule.insights || SpaceModule.statements => null,
     };
   }
 
@@ -789,6 +792,16 @@ class _SpaceDetailPageState extends State<SpaceDetailPage> {
               : (type) async {
                   await _openQuickAdd(space: space, initialType: type);
                 },
+        ),
+      SpaceModule.statements => MemberStatementView(
+          space: space,
+          peopleById: _peopleById,
+          members: _members,
+          categoriesById: _categoriesById,
+          transactionRepo: _transactionRepo,
+          settlementRepo: _settlementRepo,
+          selfPersonId: _selfPersonId,
+          trimZeroDecimals: trimZeroDecimals,
         ),
       SpaceModule.plan => PlanTab(
           space: space,
