@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:collections/core/domain/exceptions.dart';
@@ -322,6 +323,79 @@ Future<void> shareTextFile({
     }
     rethrow;
   }
+}
+
+/// Writes binary [bytes] to a temporary file and invokes the platform share
+/// sheet via `share_plus`.
+///
+/// Stale share directories older than 1 hour are cleaned up at the start of
+/// each call rather than immediately after `share()` returns, avoiding race
+/// conditions with iOS share extensions and Android receiving apps.
+Future<void> shareBinaryFile({
+  required Uint8List bytes,
+  required String fileName,
+  String? mimeType,
+  String? text,
+  String? subject,
+  Rect? sharePositionOrigin,
+}) async {
+  final tempRoot = await getTemporaryDirectory();
+  await _cleanupStaleShareDirs(tempRoot);
+
+  final shareDir = await tempRoot.createTemp('collections_share_');
+  final safeName = _sanitizeFileName(
+    fileName,
+    fallback: generateBackupFileName(extension: 'bin'),
+  );
+  final file = File(p.join(shareDir.path, safeName));
+  final normalizedMimeType =
+      (mimeType != null && mimeType.trim().isNotEmpty) ? mimeType.trim() : null;
+  final normalizedText =
+      (text != null && text.trim().isNotEmpty) ? text : null;
+  final normalizedSubject =
+      (subject != null && subject.trim().isNotEmpty) ? subject : null;
+
+  var shareInvoked = false;
+  try {
+    await file.writeAsBytes(bytes, flush: true);
+    shareInvoked = true;
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile(file.path, mimeType: normalizedMimeType)],
+        text: normalizedText,
+        subject: normalizedSubject,
+        sharePositionOrigin: sharePositionOrigin,
+      ),
+    );
+  } catch (_) {
+    if (!shareInvoked) {
+      try {
+        if (await shareDir.exists()) {
+          await shareDir.delete(recursive: true);
+        }
+      } catch (_) {
+        // Best-effort cleanup if writing failed before sharing.
+      }
+    }
+    rethrow;
+  }
+}
+
+/// Invokes the platform share sheet with plain [text] via `share_plus`.
+Future<void> sharePlainText({
+  required String text,
+  String? subject,
+  Rect? sharePositionOrigin,
+}) async {
+  final normalizedSubject =
+      (subject != null && subject.trim().isNotEmpty) ? subject : null;
+  await SharePlus.instance.share(
+    ShareParams(
+      text: text,
+      subject: normalizedSubject,
+      sharePositionOrigin: sharePositionOrigin,
+    ),
+  );
 }
 
 Future<void> _cleanupStaleShareDirs(Directory tempRoot) async {
