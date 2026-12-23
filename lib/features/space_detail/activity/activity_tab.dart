@@ -119,6 +119,28 @@ class _ActivityTabState extends State<ActivityTab> {
         );
   }
 
+  bool _matchesSearch(TransactionWithDetails details, String needle) {
+    final tx = details.transaction;
+    if (tx.title.toLowerCase().contains(needle)) return true;
+    if (tx.note?.toLowerCase().contains(needle) ?? false) return true;
+    if (tx.paymentMethod.label.toLowerCase().contains(needle)) return true;
+
+    final category = widget.categoriesById[tx.categoryId];
+    if (category != null && category.name.toLowerCase().contains(needle)) {
+      return true;
+    }
+
+    for (final payment in details.payments) {
+      final name = widget.personNames[payment.personId];
+      if (name != null && name.toLowerCase().contains(needle)) return true;
+    }
+    for (final split in details.splits) {
+      final name = widget.personNames[split.personId];
+      if (name != null && name.toLowerCase().contains(needle)) return true;
+    }
+    return false;
+  }
+
   List<TransactionWithDetails> _visibleTransactions({DateTime? now}) {
     final needle = _query.trim().toLowerCase();
     final refNow = now ?? DateTime.now();
@@ -129,25 +151,7 @@ class _ActivityTabState extends State<ActivityTab> {
         return false;
       }
       if (needle.isEmpty) return true;
-
-      if (tx.title.toLowerCase().contains(needle)) return true;
-      if (tx.note?.toLowerCase().contains(needle) ?? false) return true;
-      if (tx.paymentMethod.label.toLowerCase().contains(needle)) return true;
-
-      final category = widget.categoriesById[tx.categoryId];
-      if (category != null && category.name.toLowerCase().contains(needle)) {
-        return true;
-      }
-
-      for (final payment in details.payments) {
-        final name = widget.personNames[payment.personId];
-        if (name != null && name.toLowerCase().contains(needle)) return true;
-      }
-      for (final split in details.splits) {
-        final name = widget.personNames[split.personId];
-        if (name != null && name.toLowerCase().contains(needle)) return true;
-      }
-      return false;
+      return _matchesSearch(details, needle);
     }).toList(growable: false);
   }
 
@@ -241,6 +245,7 @@ class _ActivityTabState extends State<ActivityTab> {
 
   Future<void> _openFilterSheet(List<TransactionWithDetails> active) async {
     FocusScope.of(context).unfocus();
+    final needle = _query.trim().toLowerCase();
     final next = await showActivityFilterSheet(
       context,
       initialFilter: _filter,
@@ -249,6 +254,9 @@ class _ActivityTabState extends State<ActivityTab> {
       categoriesById: widget.categoriesById,
       personNames: widget.personNames,
       trimZeroDecimals: widget.trimZeroDecimals,
+      searchMatcher: needle.isEmpty
+          ? null
+          : (details) => _matchesSearch(details, needle),
     );
     if (!mounted || next == null) return;
     setState(() => _filter = next);

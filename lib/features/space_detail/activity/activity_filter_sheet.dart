@@ -7,6 +7,68 @@ import 'package:flutter/services.dart';
 
 import 'activity_filter.dart';
 
+/// Computes inclusive calendar-day bounds covering [transactions] and any
+/// existing custom selection, plus a clamped initial picker range.
+({DateTime firstDate, DateTime lastDate, DateTimeRange initialRange})
+resolveActivityDatePickerBounds({
+  required List<TransactionWithDetails> transactions,
+  DateTime? customStartDate,
+  DateTime? customEndDate,
+  DateTime? now,
+}) {
+  final ref = now ?? DateTime.now();
+  final today = DateTime(ref.year, ref.month, ref.day);
+  var firstDate = DateTime(2000);
+  var lastDate = DateTime(ref.year + 5, 12, 31);
+
+  void includeDay(DateTime date) {
+    final day = DateTime(date.year, date.month, date.day);
+    if (day.isBefore(firstDate)) firstDate = day;
+    if (day.isAfter(lastDate)) lastDate = day;
+  }
+
+  for (final details in transactions) {
+    includeDay(
+      DateTime.fromMillisecondsSinceEpoch(details.transaction.occurredAtMs),
+    );
+  }
+  if (customStartDate != null) includeDay(customStartDate);
+  if (customEndDate != null) includeDay(customEndDate);
+
+  DateTime clampDay(DateTime date) {
+    final day = DateTime(date.year, date.month, date.day);
+    if (day.isBefore(firstDate)) return firstDate;
+    if (day.isAfter(lastDate)) return lastDate;
+    return day;
+  }
+
+  DateTime start;
+  DateTime end;
+  if (customStartDate != null && customEndDate != null) {
+    start = clampDay(customStartDate);
+    end = clampDay(customEndDate);
+    if (start.isAfter(end)) {
+      final tmp = start;
+      start = end;
+      end = tmp;
+    }
+  } else if (customStartDate != null) {
+    start = end = clampDay(customStartDate);
+  } else if (customEndDate != null) {
+    start = end = clampDay(customEndDate);
+  } else {
+    start = clampDay(DateTime(ref.year, ref.month, ref.day - 6));
+    end = clampDay(today);
+    if (start.isAfter(end)) start = end;
+  }
+
+  return (
+    firstDate: firstDate,
+    lastDate: lastDate,
+    initialRange: DateTimeRange(start: start, end: end),
+  );
+}
+
 /// Opens the multi-parameter Activity filter modal bottom sheet.
 ///
 /// Returns the chosen [ActivityFilter] when the user taps Apply, or `null`
@@ -19,6 +81,7 @@ Future<ActivityFilter?> showActivityFilterSheet(
   required Map<String, Category> categoriesById,
   required Map<String, String> personNames,
   required bool trimZeroDecimals,
+  bool Function(TransactionWithDetails details)? searchMatcher,
 }) {
   return showModalBottomSheet<ActivityFilter>(
     context: context,
@@ -33,6 +96,7 @@ Future<ActivityFilter?> showActivityFilterSheet(
       categoriesById: categoriesById,
       personNames: personNames,
       trimZeroDecimals: trimZeroDecimals,
+      searchMatcher: searchMatcher,
     ),
   );
 }
@@ -44,6 +108,7 @@ class _ActivityFilterSheet extends StatefulWidget {
   final Map<String, Category> categoriesById;
   final Map<String, String> personNames;
   final bool trimZeroDecimals;
+  final bool Function(TransactionWithDetails details)? searchMatcher;
 
   const _ActivityFilterSheet({
     required this.initialFilter,
@@ -52,6 +117,7 @@ class _ActivityFilterSheet extends StatefulWidget {
     required this.categoriesById,
     required this.personNames,
     required this.trimZeroDecimals,
+    this.searchMatcher,
   });
 
   @override
@@ -102,10 +168,24 @@ class _ActivityFilterSheetState extends State<_ActivityFilterSheet> {
     super.dispose();
   }
 
-  int _computeMatchCount(DateTime now) {
-    if (_draft.isEmpty) return widget.transactions.length;
+  int _computeSearchMatchCount() {
+    final matcher = widget.searchMatcher;
+    if (matcher == null) return widget.transactions.length;
     var count = 0;
     for (final details in widget.transactions) {
+      if (matcher(details)) count++;
+    }
+    return count;
+  }
+
+  int _computeMatchCount(DateTime now) {
+    final matcher = widget.searchMatcher;
+    if (_draft.isEmpty && matcher == null) {
+      return widget.transactions.length;
+    }
+    var count = 0;
+    for (final details in widget.transactions) {
+      if (matcher != null && !matcher(details)) continue;
       if (_draft.matches(details, now: now)) count++;
     }
     return count;
@@ -154,24 +234,17 @@ class _ActivityFilterSheetState extends State<_ActivityFilterSheet> {
       return;
     }
 
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final initialRange =
-        (_draft.customStartDate != null && _draft.customEndDate != null)
-            ? DateTimeRange(
-                start: _draft.customStartDate!,
-                end: _draft.customEndDate!,
-              )
-            : DateTimeRange(
-                start: DateTime(now.year, now.month, now.day - 6),
-                end: today,
-              );
+    final bounds = resolveActivityDatePickerBounds(
+      transactions: widget.transactions,
+      customStartDate: _draft.customStartDate,
+      customEndDate: _draft.customEndDate,
+    );
 
     final picked = await showDateRangePicker(
       context: context,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(now.year + 5, 12, 31),
-      initialDateRange: initialRange,
+      firstDate: bounds.firstDate,
+      lastDate: bounds.lastDate,
+      initialDateRange: bounds.initialRange,
       helpText: 'Select date range',
       saveText: 'Apply',
     );
@@ -274,7 +347,7 @@ class _ActivityFilterSheetState extends State<_ActivityFilterSheet> {
     final theme = Theme.of(context);
     final media = MediaQuery.of(context);
     final now = DateTime.now();
-    final totalCount = widget.transactions.length;
+    final totalCount = _computeSearchMatchCount();
     final matchCount = _computeMatchCount(now);
 
     final types = _visibleTypes();

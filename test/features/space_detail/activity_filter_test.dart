@@ -9,6 +9,7 @@ import 'package:collections/core/repositories/drift/drift_transaction_repository
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/space_detail/activity/activity_filter.dart';
+import 'package:collections/features/space_detail/activity/activity_filter_sheet.dart';
 import 'package:collections/features/space_detail/activity/activity_tab.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
@@ -378,6 +379,85 @@ void main() {
         ),
         '10 Dec – 20 Dec',
       );
+    });
+
+    test('amount parsing and formatting honor locale decimal and grouping separators', () {
+      // EUR uses de_DE (comma decimal separator, dot grouping separator).
+      expect(parseMajorAmountToMinor('12,50', 'EUR'), 1250);
+      expect(parseMajorAmountToMinor('1.250,50', 'EUR'), 125050);
+      expect(parseMajorAmountToMinor('1.250', 'EUR'), 125000);
+      expect(parseMajorAmountToMinor('12.50', 'EUR'), 1250);
+      expect(parseMajorAmountToMinor('12,5', 'EUR'), 1250);
+      expect(parseMajorAmountToMinor('12.34.56', 'EUR'), isNull);
+      expect(parseMajorAmountToMinor('12,34,56', 'EUR'), isNull);
+      expect(parseMajorAmountToMinor('-12,50', 'EUR'), isNull);
+      expect(formatMinorForInput(1250, 'EUR'), '12,5');
+      expect(
+        parseMajorAmountToMinor(formatMinorForInput(1250, 'EUR'), 'EUR'),
+        1250,
+      );
+      expect(
+        parseMajorAmountToMinor(formatMinorForInput(125050, 'EUR'), 'EUR'),
+        125050,
+      );
+      expect(formatMinorForInput(50000, 'EUR'), '500');
+
+      // INR uses dot decimal separator and comma grouping separator.
+      expect(parseMajorAmountToMinor('1,250.5', 'INR'), 125050);
+      expect(parseMajorAmountToMinor('1,00,000', 'INR'), 10000000);
+      expect(parseMajorAmountToMinor('500', 'INR'), 50000);
+      expect(formatMinorForInput(1250, 'INR'), '12.5');
+      expect(
+        parseMajorAmountToMinor(formatMinorForInput(1250, 'INR'), 'INR'),
+        1250,
+      );
+
+      // JPY has 0 decimal digits: accepts comma grouping, rejects decimals.
+      expect(parseMajorAmountToMinor('1,500', 'JPY'), 1500);
+      expect(parseMajorAmountToMinor('12.5', 'JPY'), isNull);
+      expect(parseMajorAmountToMinor('12,5', 'JPY'), isNull);
+      expect(formatMinorForInput(1500, 'JPY'), '1500');
+    });
+
+    test('resolveActivityDatePickerBounds expands to cover full transaction range', () {
+      final ref = DateTime(2026, 12, 24, 12, 0);
+      final oldTx = _makeTx(
+        id: 'tx_old_1995',
+        occurredAt: DateTime(1995, 5, 10, 9, 30),
+      );
+      final farFutureTx = _makeTx(
+        id: 'tx_future_2035',
+        occurredAt: DateTime(2035, 8, 20, 18, 0),
+      );
+
+      final expanded = resolveActivityDatePickerBounds(
+        transactions: [oldTx, farFutureTx],
+        now: ref,
+      );
+      expect(expanded.firstDate, DateTime(1995, 5, 10));
+      expect(expanded.lastDate, DateTime(2035, 8, 20));
+      expect(expanded.initialRange.start, DateTime(2026, 12, 18));
+      expect(expanded.initialRange.end, DateTime(2026, 12, 24));
+
+      // Existing custom selection outside defaults also expands bounds cleanly.
+      final withCustom = resolveActivityDatePickerBounds(
+        transactions: const [],
+        customStartDate: DateTime(1998, 1, 2),
+        customEndDate: DateTime(2040, 12, 31),
+        now: ref,
+      );
+      expect(withCustom.firstDate, DateTime(1998, 1, 2));
+      expect(withCustom.lastDate, DateTime(2040, 12, 31));
+      expect(withCustom.initialRange.start, DateTime(1998, 1, 2));
+      expect(withCustom.initialRange.end, DateTime(2040, 12, 31));
+
+      // Default bounds when transactions fall inside 2000..(now.year + 5).
+      final defaultBounds = resolveActivityDatePickerBounds(
+        transactions: [_makeTx(id: 'tx_mid', occurredAt: DateTime(2024, 6, 1))],
+        now: ref,
+      );
+      expect(defaultBounds.firstDate, DateTime(2000));
+      expect(defaultBounds.lastDate, DateTime(2031, 12, 31));
     });
   });
 
@@ -763,6 +843,105 @@ void main() {
 
         expect(find.byKey(const Key('activity_filter_apply_button')), findsOneWidget);
         expect(tester.takeException(), isNull);
+
+        await disposeTree(tester);
+      },
+    );
+
+    testWidgets(
+      'filter sheet preview count reflects active search while keeping all categories selectable',
+      (tester) async {
+        final now = DateTime.now();
+        final space = Space(
+          id: 'space_filter_search_count',
+          title: 'Daily',
+          kind: SpaceKind.personal,
+          currencyCode: 'INR',
+          dateMs: now.millisecondsSinceEpoch,
+          enabledModules: SpaceKind.personal.defaultModules,
+          sync: SyncMetadata.initial(nowMs: now.millisecondsSinceEpoch),
+        );
+        await seedPeopleAndSpace(space);
+
+        final categories = {
+          'cat_travel': _makeCategory('cat_travel', 'Travel', position: 0),
+          'cat_food': _makeCategory('cat_food', 'Food', position: 1),
+        };
+
+        await insertTx(
+          _makeTx(
+            id: 'tx_sc_1',
+            spaceId: space.id,
+            title: 'Metro pass',
+            amountMinor: 20000,
+            categoryId: 'cat_travel',
+            occurredAt: now,
+            payments: [(selfPersonId, 20000)],
+          ),
+        );
+        await insertTx(
+          _makeTx(
+            id: 'tx_sc_2',
+            spaceId: space.id,
+            title: 'Lunch',
+            amountMinor: 30000,
+            categoryId: 'cat_travel',
+            occurredAt: now.subtract(const Duration(minutes: 10)),
+            payments: [(selfPersonId, 30000)],
+          ),
+        );
+        await insertTx(
+          _makeTx(
+            id: 'tx_sc_3',
+            spaceId: space.id,
+            title: 'Dinner',
+            amountMinor: 40000,
+            categoryId: 'cat_food',
+            occurredAt: now.subtract(const Duration(minutes: 20)),
+            payments: [(selfPersonId, 40000)],
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light,
+            home: Scaffold(
+              body: ActivityTab(
+                space: space,
+                categoriesById: categories,
+                personNames: {selfPersonId: 'You'},
+                transactionRepo: txRepo,
+              ),
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Metro pass'));
+        await tester.pumpAndSettle();
+
+        // Enter active search matching only 'Metro pass'.
+        await tester.enterText(find.byType(TextField), 'Metro');
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('activity_filter_button')));
+        await tester.pumpAndSettle();
+
+        // Both categories remain selectable even though only Travel matches search.
+        expect(find.widgetWithText(FilterChip, 'Travel'), findsOneWidget);
+        expect(find.widgetWithText(FilterChip, 'Food'), findsOneWidget);
+        expect(find.text('1 of 1 entry'), findsOneWidget);
+        expect(find.text('Show 1 entry'), findsOneWidget);
+
+        // Selecting Travel (contains both Metro pass & Lunch) must count 1, not 2.
+        await tester.tap(find.widgetWithText(FilterChip, 'Travel'));
+        await tester.pumpAndSettle();
+        expect(find.text('Show 1 entry'), findsOneWidget);
+
+        // Switching to Food (contains only Dinner) must count 0.
+        await tester.tap(find.widgetWithText(FilterChip, 'Travel'));
+        await tester.tap(find.widgetWithText(FilterChip, 'Food'));
+        await tester.pumpAndSettle();
+        expect(find.text('Show 0 entries'), findsOneWidget);
 
         await disposeTree(tester);
       },

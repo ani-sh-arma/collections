@@ -479,13 +479,68 @@ String formatAmountFilterLabel({
 
 /// Parses a user-entered major-unit numeric string into non-negative minor units.
 ///
+/// Honors locale decimal and grouping separators from [CurrencyInfo.defaultLocale]
+/// (for example, `'12,50'` and `'1.250,50'` for EUR, `'1,250.5'` for INR),
+/// while still accepting unambiguous dot decimals for comma-decimal locales.
+///
 /// Returns `null` when [raw] is blank or invalid.
 int? parseMajorAmountToMinor(String raw, String currencyCode) {
-  final cleaned = raw.trim().replaceAll(',', '').replaceAll(' ', '');
+  var cleaned = raw.trim().replaceAll(RegExp(r'[\s\u00A0\u202F]+'), '');
   if (cleaned.isEmpty) return null;
-  final parsed = double.tryParse(cleaned);
-  if (parsed == null || !parsed.isFinite || parsed < 0) return null;
+  if (cleaned.startsWith('-')) return null;
+  if (cleaned.startsWith('+')) {
+    cleaned = cleaned.substring(1);
+    if (cleaned.isEmpty) return null;
+  }
+  if (!RegExp(r'^[0-9.,]+$').hasMatch(cleaned)) return null;
+
   final info = CurrencyInfo.of(currencyCode);
+  final symbols = NumberFormat.decimalPattern(info.defaultLocale).symbols;
+  final decimalSep = symbols.DECIMAL_SEP;
+  final groupSep = symbols.GROUP_SEP;
+
+  if (info.decimalDigits == 0) {
+    final String digits;
+    if (cleaned.contains(groupSep)) {
+      final groupPattern = RegExp(
+        '^\\d{1,3}(?:${RegExp.escape(groupSep)}\\d{3})+\$',
+      );
+      if (!groupPattern.hasMatch(cleaned)) return null;
+      digits = cleaned.replaceAll(groupSep, '');
+    } else {
+      digits = cleaned;
+    }
+    if (!RegExp(r'^[0-9]+$').hasMatch(digits)) return null;
+    final parsed = int.tryParse(digits);
+    if (parsed == null || parsed < 0 || parsed > 9007199254740991) return null;
+    return parsed;
+  }
+
+  final String normalized;
+  if (decimalSep == ',') {
+    if (cleaned.contains(',')) {
+      final withoutGroup = cleaned.replaceAll('.', '');
+      if (','.allMatches(withoutGroup).length > 1) return null;
+      normalized = withoutGroup.replaceAll(',', '.');
+    } else if (cleaned.contains('.')) {
+      if (RegExp(r'^\d{1,3}(\.\d{3})+$').hasMatch(cleaned)) {
+        normalized = cleaned.replaceAll('.', '');
+      } else if ('.'.allMatches(cleaned).length == 1) {
+        normalized = cleaned;
+      } else {
+        return null;
+      }
+    } else {
+      normalized = cleaned;
+    }
+  } else {
+    final withoutGroup = cleaned.replaceAll(',', '');
+    if ('.'.allMatches(withoutGroup).length > 1) return null;
+    normalized = withoutGroup;
+  }
+
+  final parsed = double.tryParse(normalized);
+  if (parsed == null || !parsed.isFinite || parsed < 0) return null;
   var scale = 1;
   for (var i = 0; i < info.decimalDigits; i++) {
     scale *= 10;
@@ -495,7 +550,8 @@ int? parseMajorAmountToMinor(String raw, String currencyCode) {
   return minor.round();
 }
 
-/// Formats minor units as a plain editable numeric string (no currency symbol).
+/// Formats minor units as a plain editable numeric string (no currency symbol),
+/// using the currency locale's decimal separator.
 String formatMinorForInput(int amountMinor, String currencyCode) {
   final info = CurrencyInfo.of(currencyCode);
   if (info.decimalDigits == 0) return amountMinor.toString();
@@ -506,7 +562,11 @@ String formatMinorForInput(int amountMinor, String currencyCode) {
   if (amountMinor % scale == 0) {
     return (amountMinor ~/ scale).toString();
   }
+  final symbols = NumberFormat.decimalPattern(info.defaultLocale).symbols;
   final major = amountMinor / scale;
   final fixed = major.toStringAsFixed(info.decimalDigits);
-  return fixed.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+  final trimmed =
+      fixed.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+  if (symbols.DECIMAL_SEP == '.') return trimmed;
+  return trimmed.replaceAll('.', symbols.DECIMAL_SEP);
 }
