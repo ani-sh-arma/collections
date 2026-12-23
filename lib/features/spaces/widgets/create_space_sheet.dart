@@ -8,6 +8,7 @@ import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/common/enum_labels.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:flutter/material.dart';
 
 /// Opens [CreateSpaceSheet] as a modal bottom sheet and returns the saved
@@ -649,12 +650,12 @@ class _CreateSpaceSheetState extends State<CreateSpaceSheet> {
                 children: [
                   FilterChip(
                     avatar: PersonAvatar(
-                      name: selfPerson?.name ?? 'You',
+                      name: resolveSelfDisplayName(selfPerson),
                       colorKey: selfPerson?.avatarColorKey,
                       isSelf: true,
                       size: 22,
                     ),
-                    label: const Text('You'),
+                    label: Text(resolveSelfDisplayName(selfPerson)),
                     selected: true,
                     onSelected: null,
                   ),

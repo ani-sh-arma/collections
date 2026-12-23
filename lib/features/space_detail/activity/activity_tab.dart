@@ -8,6 +8,7 @@ import 'package:collections/design/design.dart';
 import 'package:collections/features/common/confirm_delete_dialog.dart';
 import 'package:collections/features/common/date_labels.dart';
 import 'package:collections/features/common/enum_labels.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:collections/features/common/transaction_tile.dart';
 import 'package:collections/features/quick_add/quick_add.dart';
 import 'package:flutter/material.dart';
@@ -341,6 +342,7 @@ class _ActivityTabState extends State<ActivityTab> {
               poolSpentMinor: poolSpentMinor,
               entryCount: visible.length,
               trimZeroDecimals: widget.trimZeroDecimals,
+              selfName: widget.personNames[widget.selfPersonId],
             ),
           ),
         ),
@@ -487,6 +489,7 @@ class _ActivitySummaryCard extends StatelessWidget {
   final int poolSpentMinor;
   final int entryCount;
   final bool trimZeroDecimals;
+  final String? selfName;
 
   const _ActivitySummaryCard({
     required this.space,
@@ -498,6 +501,7 @@ class _ActivitySummaryCard extends StatelessWidget {
     required this.poolSpentMinor,
     required this.entryCount,
     required this.trimZeroDecimals,
+    this.selfName,
   });
 
   @override
@@ -544,7 +548,7 @@ class _ActivitySummaryCard extends StatelessWidget {
                         vertical: AppSpacing.md,
                       ),
                       child: _SummaryMetricCell(
-                        label: 'Your share',
+                        label: selfShareLabel(selfName),
                         money: Money(yourShareMinor, space.currencyCode),
                         color: palette.inkPrimary,
                         style: AppTypography.amountBody(palette),
@@ -564,7 +568,7 @@ class _ActivitySummaryCard extends StatelessWidget {
                         vertical: AppSpacing.md,
                       ),
                       child: _SummaryMetricCell(
-                        label: 'You paid',
+                        label: selfPaidLabel(selfName),
                         money: Money(youPaidMinor, space.currencyCode),
                         color: palette.inflow,
                         style: AppTypography.amountBody(palette),

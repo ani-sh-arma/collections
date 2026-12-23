@@ -592,5 +592,27 @@ void main() {
 
       await disposeWidgetTree(tester);
     });
+
+    testWidgets('shows custom self person name on member chip', (tester) async {
+      final self = await personRepo.getSelf();
+      await personRepo.updatePerson(self.copyWith(name: 'Anish'));
+
+      await tester.pumpWidget(
+        wrap(
+          CreateSpaceSheet(
+            spaceRepository: spaceRepo,
+            personRepository: personRepo,
+            sheetRepository: sheetRepo,
+            preferencesRepository: prefsRepo,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await pumpUntilFound(tester, find.widgetWithText(FilterChip, 'Anish'));
+      expect(find.widgetWithText(FilterChip, 'You'), findsNothing);
+
+      await disposeWidgetTree(tester);
+    });
   });
 }

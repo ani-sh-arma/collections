@@ -6,6 +6,7 @@ import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/common/date_labels.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -86,10 +87,9 @@ class _PersonSpaceExpensesPageState extends State<PersonSpaceExpensesPage> {
 
   bool get _isSelf => widget.person.id == widget.selfPersonId;
 
-  String get _pageTitle =>
-      _isSelf && widget.person.name == 'You'
-          ? 'Your expenses'
-          : "${widget.person.name}'s expenses";
+  String get _pageTitle => _isSelf
+      ? selfExpensesTitle(widget.person.name)
+      : "${widget.person.name}'s expenses";
 
   String _personName(String personId) {
     final existing = widget.peopleById[personId];
@@ -352,26 +352,6 @@ class _PersonExpensesSummaryCard extends StatelessWidget {
                               ),
                             ),
                           ),
-                          if (isSelf) ...[
-                            const SizedBox(width: AppSpacing.xs + 2),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: palette.accentSubtle,
-                                borderRadius: AppRadii.smBorder,
-                              ),
-                              child: Text(
-                                'You',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: palette.accent,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
                         ],
                       ),
                       const SizedBox(height: 2),

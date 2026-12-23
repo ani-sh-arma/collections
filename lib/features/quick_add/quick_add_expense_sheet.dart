@@ -10,6 +10,7 @@ import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/common/date_labels.dart';
 import 'package:collections/features/common/enum_labels.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
@@ -1194,7 +1195,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                         size: 32,
                       ),
                       title: Text(
-                        member.isSelf ? 'You' : member.name,
+                        member.isSelf
+                            ? resolveSelfDisplayName(member)
+                            : member.name,
                         style: textTheme.bodyLarge,
                       ),
                       trailing: isCurrent
@@ -1943,7 +1946,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
               isSelf: singlePayer.isSelf,
               size: 20,
             ),
-            label: singlePayer.isSelf ? 'You' : singlePayer.name,
+            label: singlePayer.isSelf
+                ? resolveSelfDisplayName(singlePayer)
+                : singlePayer.name,
             showChevron: _members.length > 1,
             onTap: _members.length > 1 ? _openSinglePayerPicker : null,
           ),
@@ -2065,7 +2070,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                     isSelf: singlePayer.isSelf,
                     size: 20,
                   ),
-                  label: singlePayer.isSelf ? 'You' : singlePayer.name,
+                  label: singlePayer.isSelf
+                      ? resolveSelfDisplayName(singlePayer)
+                      : singlePayer.name,
                   showChevron: _members.length > 1,
                   onTap: _members.length > 1 ? _openSinglePayerPicker : null,
                 ),
@@ -2115,7 +2122,9 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
                         const SizedBox(width: AppSpacing.sm),
                         Expanded(
                           child: Text(
-                            member.isSelf ? 'You' : member.name,
+                            member.isSelf
+                                ? resolveSelfDisplayName(member)
+                                : member.name,
                             style: theme.textTheme.bodyMedium,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -2286,7 +2295,7 @@ class _QuickAddExpenseSheetState extends State<QuickAddExpenseSheet> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  member.isSelf ? 'You' : member.name,
+                  member.isSelf ? resolveSelfDisplayName(member) : member.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodyMedium?.copyWith(

@@ -902,13 +902,6 @@ class _PerPersonRow extends StatelessWidget {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      if (isSelf)
-                        _CompactBadge(
-                          label: 'You',
-                          backgroundColor: palette.accentSubtle,
-                          textColor: palette.accent,
-                          borderRadius: AppRadii.smBorder,
-                        ),
                       if (hasDifference)
                         comparison.deltaFromMinMinor > 0
                             ? _CompactBadge(
@@ -1038,14 +1031,12 @@ class _CompactBadge extends StatelessWidget {
   final String label;
   final Color backgroundColor;
   final Color textColor;
-  final BorderRadius borderRadius;
   final bool tabular;
 
   const _CompactBadge({
     required this.label,
     required this.backgroundColor,
     required this.textColor,
-    this.borderRadius = AppRadii.pillBorder,
     this.tabular = false,
   });
 
@@ -1059,7 +1050,7 @@ class _CompactBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         color: backgroundColor,
-        borderRadius: borderRadius,
+        borderRadius: AppRadii.pillBorder,
       ),
       child: Text(
         label,

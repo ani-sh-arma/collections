@@ -10,6 +10,7 @@ import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/common/enum_labels.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
@@ -23,6 +24,7 @@ String formatPersonBalanceSummary(
   PersonCrossSpaceBalance entry,
   String currencyCode, {
   bool trimZeroDecimals = true,
+  String? selfName,
 }) {
   final name = entry.person.name;
   final hasNonZeroBreakdown = entry.breakdown.any((b) => b.netMinor != 0);
@@ -40,25 +42,39 @@ String formatPersonBalanceSummary(
       final net = totalEntry.value;
       if (net > 0) {
         lines.add(
-          '$name owes you ${Money(net, code).format(trimZeroDecimals: trimZeroDecimals)}',
+          otherOwesSelfLabel(
+            selfName,
+            name,
+            Money(net, code).format(trimZeroDecimals: trimZeroDecimals),
+          ),
         );
       } else if (net < 0) {
         lines.add(
-          'You owe $name ${Money(-net, code).format(trimZeroDecimals: trimZeroDecimals)}',
+          selfOwesOtherLabel(
+            selfName,
+            name,
+            Money(-net, code).format(trimZeroDecimals: trimZeroDecimals),
+          ),
         );
       }
     }
   }
 
+  final owesPhrase = isDefaultSelfName(selfName)
+      ? 'owes you'
+      : 'owes ${selfName!.trim()}';
+  final owePhrase = isDefaultSelfName(selfName)
+      ? 'you owe'
+      : '${selfName!.trim()} owes';
   for (final item in entry.breakdown) {
     if (item.netMinor == 0) continue;
     if (item.netMinor > 0) {
       lines.add(
-        '- ${item.spaceTitle}: owes you ${Money(item.netMinor, item.currencyCode).format(trimZeroDecimals: trimZeroDecimals)}',
+        '- ${item.spaceTitle}: $owesPhrase ${Money(item.netMinor, item.currencyCode).format(trimZeroDecimals: trimZeroDecimals)}',
       );
     } else {
       lines.add(
-        '- ${item.spaceTitle}: you owe ${Money(-item.netMinor, item.currencyCode).format(trimZeroDecimals: trimZeroDecimals)}',
+        '- ${item.spaceTitle}: $owePhrase ${Money(-item.netMinor, item.currencyCode).format(trimZeroDecimals: trimZeroDecimals)}',
       );
     }
   }
@@ -130,6 +146,7 @@ Future<bool?> showSettleUpSheet(
   SettlementRepository? settlementRepo,
   SpaceRepository? spaceRepo,
   PreferencesRepository? prefs,
+  String? selfName,
 }) {
   final resolvedSettlementRepo = settlementRepo ?? sl<SettlementRepository>();
   final resolvedSpaceRepo = spaceRepo ?? sl<SpaceRepository>();
@@ -148,6 +165,7 @@ Future<bool?> showSettleUpSheet(
       spaceRepo: resolvedSpaceRepo,
       defaultCurrencyCode: currencyCode,
       trimZeroDecimals: trimZeroDecimals,
+      selfName: selfName,
     ),
   );
 }
@@ -160,6 +178,7 @@ Future<bool?> showQuickIouSheet(
   TransactionRepository? transactionRepo,
   SpaceRepository? spaceRepo,
   PreferencesRepository? prefs,
+  String? selfName,
 }) {
   final resolvedTxRepo = transactionRepo ?? sl<TransactionRepository>();
   final resolvedSpaceRepo = spaceRepo ?? sl<SpaceRepository>();
@@ -177,6 +196,7 @@ Future<bool?> showQuickIouSheet(
       spaceRepo: resolvedSpaceRepo,
       defaultCurrencyCode: currencyCode,
       trimZeroDecimals: trimZeroDecimals,
+      selfName: selfName,
     ),
   );
 }
@@ -504,6 +524,7 @@ class _SettleUpSheet extends StatefulWidget {
   final SpaceRepository spaceRepo;
   final String defaultCurrencyCode;
   final bool trimZeroDecimals;
+  final String? selfName;
 
   const _SettleUpSheet({
     required this.person,
@@ -513,6 +534,7 @@ class _SettleUpSheet extends StatefulWidget {
     required this.spaceRepo,
     required this.defaultCurrencyCode,
     required this.trimZeroDecimals,
+    this.selfName,
   });
 
   @override
@@ -801,14 +823,14 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
             SlidingSegmentedControl<bool>(
               selected: _personPaidYou,
               onChanged: (value) => setState(() => _personPaidYou = value),
-              options: const [
-                SegmentOption(
+              options: [
+                const SegmentOption(
                   value: true,
                   label: 'They paid',
                 ),
                 SegmentOption(
                   value: false,
-                  label: 'You paid',
+                  label: selfPaidLabel(widget.selfName),
                 ),
               ],
             ),
@@ -822,8 +844,8 @@ class _SettleUpSheetState extends State<_SettleUpSheet> {
               const SizedBox(height: AppSpacing.xs + 2),
               Text(
                 selectedSpaceNet > 0
-                    ? '${widget.person.name} owes you ${Money(selectedSpaceNet, currency).format(trimZeroDecimals: widget.trimZeroDecimals)} in this space.'
-                    : 'You owe ${widget.person.name} ${Money(-selectedSpaceNet, currency).format(trimZeroDecimals: widget.trimZeroDecimals)} in this space.',
+                    ? '${otherOwesSelfLabel(widget.selfName, widget.person.name, Money(selectedSpaceNet, currency).format(trimZeroDecimals: widget.trimZeroDecimals))} in this space.'
+                    : '${selfOwesOtherLabel(widget.selfName, widget.person.name, Money(-selectedSpaceNet, currency).format(trimZeroDecimals: widget.trimZeroDecimals))} in this space.',
                 style: textTheme.bodySmall?.copyWith(
                   color: palette.inkSecondary,
                 ),
@@ -924,6 +946,7 @@ class _QuickIouSheet extends StatefulWidget {
   final SpaceRepository spaceRepo;
   final String defaultCurrencyCode;
   final bool trimZeroDecimals;
+  final String? selfName;
 
   const _QuickIouSheet({
     required this.person,
@@ -932,6 +955,7 @@ class _QuickIouSheet extends StatefulWidget {
     required this.spaceRepo,
     required this.defaultCurrencyCode,
     required this.trimZeroDecimals,
+    this.selfName,
   });
 
   @override
@@ -1166,14 +1190,14 @@ class _QuickIouSheetState extends State<_QuickIouSheet> {
             SlidingSegmentedControl<bool>(
               selected: _personOwesYou,
               onChanged: (value) => setState(() => _personOwesYou = value),
-              options: const [
+              options: [
                 SegmentOption(
                   value: true,
-                  label: 'Owes you',
+                  label: owesSelfLabel(widget.selfName),
                 ),
                 SegmentOption(
                   value: false,
-                  label: 'You owe',
+                  label: selfOweSummaryLabel(widget.selfName),
                 ),
               ],
             ),

@@ -704,6 +704,128 @@ void main() {
       await drainAndDispose(tester);
     },
   );
+
+  testWidgets('uses custom self person name across summary, detail, and sheets',
+      (tester) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final sync = SyncMetadata.initial(nowMs: now);
+    final prefs = InMemoryPreferencesRepository();
+
+    final self = await personRepo.getSelf();
+    await personRepo.updatePerson(self.copyWith(name: 'Anish'));
+
+    final meera = await tester.runAsync(() async {
+      final p = await personRepo.createPerson(
+        Person(
+          id: 'person_meera_anish',
+          name: 'Meera',
+          avatarColorKey: 'jade',
+          sync: sync,
+        ),
+      );
+      await txRepo.saveTransaction(
+        transaction: LedgerTransaction(
+          id: 'tx_meera_anish',
+          spaceId: defaultPersonalSpaceId,
+          title: 'Lunch',
+          type: TransactionType.iou,
+          amountMinor: 50000,
+          currencyCode: 'INR',
+          splitMode: SplitMode.exact,
+          occurredAtMs: now,
+          sync: sync,
+        ),
+        payments: [
+          TransactionPayment(
+            id: 'pay_meera_anish',
+            transactionId: 'tx_meera_anish',
+            personId: selfPersonId,
+            amountMinor: 50000,
+            sync: sync,
+          ),
+        ],
+        splits: [
+          TransactionSplit(
+            id: 'spl_meera_anish',
+            transactionId: 'tx_meera_anish',
+            personId: p.id,
+            shareMinor: 50000,
+            sync: sync,
+          ),
+        ],
+      );
+      return p;
+    });
+
+    await tester.pumpWidget(
+      wrap(
+        PeopleTab(
+          personRepository: personRepo,
+          settlementRepository: settlementRepo,
+          spaceRepository: spaceRepo,
+          transactionRepository: txRepo,
+          preferencesRepository: prefs,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Owed to Anish ₹500'), findsOneWidget);
+    expect(find.text('Anish owes ₹0'), findsOneWidget);
+    expect(find.text("You're owed ₹500"), findsNothing);
+
+    await tester.pumpWidget(
+      wrap(
+        PersonDetailPage(
+          personId: meera!.id,
+          personRepository: personRepo,
+          settlementRepository: settlementRepo,
+          spaceRepository: spaceRepo,
+          transactionRepository: txRepo,
+          preferencesRepository: prefs,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Owes Anish'), findsWidgets);
+    expect(find.text('Owes you'), findsNothing);
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Settle up'));
+    await tester.pumpAndSettle();
+    expect(find.text('Anish paid'), findsOneWidget);
+    expect(find.text('Meera owes Anish ₹500 in this space.'), findsOneWidget);
+    expect(find.text('You paid'), findsNothing);
+
+    Navigator.of(tester.element(find.text('Record settlement'))).pop();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Quick IOU'));
+    await tester.pumpAndSettle();
+    expect(find.text('Anish owes'), findsOneWidget);
+    expect(find.text('You owe'), findsNothing);
+
+    final summary = formatPersonBalanceSummary(
+      PersonCrossSpaceBalance(
+        person: meera,
+        totalNetMinor: 50000,
+        breakdown: const [
+          PersonSpaceBalance(
+            spaceId: defaultPersonalSpaceId,
+            spaceTitle: 'Personal',
+            currencyCode: 'INR',
+            netMinor: 50000,
+          ),
+        ],
+      ),
+      'INR',
+      selfName: 'Anish',
+    );
+    expect(summary, contains('Meera owes Anish ₹500'));
+    expect(summary, contains('- Personal: owes Anish ₹500'));
+
+    await drainAndDispose(tester);
+  });
 }
 
 class _FailingBalanceSettlementRepository implements SettlementRepository {

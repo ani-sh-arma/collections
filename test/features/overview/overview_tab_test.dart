@@ -587,4 +587,67 @@ void main() {
 
     await drainAndDispose(tester);
   });
+
+  testWidgets('uses custom self person name in balance summary labels',
+      (tester) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final meta = SyncMetadata.initial(nowMs: now);
+    final self = await personRepo.getSelf();
+    await personRepo.updatePerson(self.copyWith(name: 'Anish'));
+
+    await addPerson('p_alice', 'Alice');
+    await addSpace(
+      id: 'space_goa',
+      title: 'Goa',
+      memberPersonIds: ['p_alice'],
+    );
+    await txRepo.saveTransaction(
+      transaction: LedgerTransaction(
+        id: 'tx_goa',
+        spaceId: 'space_goa',
+        title: 'Dinner',
+        type: TransactionType.expense,
+        amountMinor: 100000,
+        currencyCode: 'INR',
+        splitMode: SplitMode.equal,
+        occurredAtMs: now,
+        sync: meta,
+      ),
+      payments: [
+        TransactionPayment(
+          id: 'pay_goa',
+          transactionId: 'tx_goa',
+          personId: selfPersonId,
+          amountMinor: 100000,
+          sync: meta,
+        ),
+      ],
+      splits: [
+        TransactionSplit(
+          id: 'spl_self',
+          transactionId: 'tx_goa',
+          personId: selfPersonId,
+          shareMinor: 50000,
+          sync: meta,
+        ),
+        TransactionSplit(
+          id: 'spl_alice',
+          transactionId: 'tx_goa',
+          personId: 'p_alice',
+          shareMinor: 50000,
+          sync: meta,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(buildOverview());
+    await tester.pumpAndSettle();
+
+    expect(find.text('Owed to Anish'), findsOneWidget);
+    expect(find.text('Anish owes'), findsOneWidget);
+    expect(find.text("You're owed"), findsNothing);
+    expect(find.text('You owe'), findsNothing);
+
+    await drainAndDispose(tester);
+  });
 }

@@ -5,6 +5,7 @@ import 'package:equatable/equatable.dart';
 class PeopleState extends Equatable {
   final List<PersonCrossSpaceBalance> entries;
   final String currencyCode;
+  final String selfName;
   final bool trimZeroDecimals;
   final bool isLoading;
   final String? errorMessage;
@@ -12,6 +13,7 @@ class PeopleState extends Equatable {
   const PeopleState({
     this.entries = const [],
     this.currencyCode = 'INR',
+    this.selfName = 'You',
     this.trimZeroDecimals = true,
     this.isLoading = false,
     this.errorMessage,
@@ -76,6 +78,7 @@ class PeopleState extends Equatable {
   PeopleState copyWith({
     List<PersonCrossSpaceBalance>? entries,
     String? currencyCode,
+    String? selfName,
     bool? trimZeroDecimals,
     bool? isLoading,
     String? errorMessage,
@@ -84,6 +87,7 @@ class PeopleState extends Equatable {
     return PeopleState(
       entries: entries ?? this.entries,
       currencyCode: currencyCode ?? this.currencyCode,
+      selfName: selfName ?? this.selfName,
       trimZeroDecimals: trimZeroDecimals ?? this.trimZeroDecimals,
       isLoading: isLoading ?? this.isLoading,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
@@ -94,6 +98,7 @@ class PeopleState extends Equatable {
   List<Object?> get props => [
         entries,
         currencyCode,
+        selfName,
         trimZeroDecimals,
         isLoading,
         errorMessage,
