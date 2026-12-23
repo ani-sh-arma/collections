@@ -338,18 +338,34 @@ Future<void> shareBinaryFile({
   String? text,
   String? subject,
   Rect? sharePositionOrigin,
+}) {
+  return shareBinaryFiles(
+    files: [(bytes: bytes, fileName: fileName, mimeType: mimeType)],
+    text: text,
+    subject: subject,
+    sharePositionOrigin: sharePositionOrigin,
+  );
+}
+
+/// Writes multiple binary [files] into a single temporary share directory and
+/// invokes the platform share sheet via `share_plus`.
+///
+/// Stale share directories older than 1 hour are cleaned up at the start of
+/// each call rather than immediately after `share()` returns, avoiding race
+/// conditions with iOS share extensions and Android receiving apps.
+Future<void> shareBinaryFiles({
+  required List<({Uint8List bytes, String fileName, String? mimeType})> files,
+  String? text,
+  String? subject,
+  Rect? sharePositionOrigin,
 }) async {
+  if (files.isEmpty) {
+    throw ArgumentError.value(files, 'files', 'Must not be empty');
+  }
   final tempRoot = await getTemporaryDirectory();
   await _cleanupStaleShareDirs(tempRoot);
 
   final shareDir = await tempRoot.createTemp('collections_share_');
-  final safeName = _sanitizeFileName(
-    fileName,
-    fallback: generateBackupFileName(extension: 'bin'),
-  );
-  final file = File(p.join(shareDir.path, safeName));
-  final normalizedMimeType =
-      (mimeType != null && mimeType.trim().isNotEmpty) ? mimeType.trim() : null;
   final normalizedText =
       (text != null && text.trim().isNotEmpty) ? text : null;
   final normalizedSubject =
@@ -357,11 +373,37 @@ Future<void> shareBinaryFile({
 
   var shareInvoked = false;
   try {
-    await file.writeAsBytes(bytes, flush: true);
+    final usedNames = <String>{};
+    final xFiles = <XFile>[];
+    for (final entry in files) {
+      var safeName = _sanitizeFileName(
+        entry.fileName,
+        fallback: generateBackupFileName(extension: 'bin'),
+      );
+      if (!usedNames.add(safeName)) {
+        final base = p.basenameWithoutExtension(safeName);
+        final ext = p.extension(safeName);
+        var counter = 1;
+        String candidate;
+        do {
+          candidate = '${base}_$counter$ext';
+          counter++;
+        } while (!usedNames.add(candidate));
+        safeName = candidate;
+      }
+      final file = File(p.join(shareDir.path, safeName));
+      await file.writeAsBytes(entry.bytes, flush: true);
+      final normalizedMimeType =
+          (entry.mimeType != null && entry.mimeType!.trim().isNotEmpty)
+              ? entry.mimeType!.trim()
+              : null;
+      xFiles.add(XFile(file.path, mimeType: normalizedMimeType));
+    }
+
     shareInvoked = true;
     await SharePlus.instance.share(
       ShareParams(
-        files: [XFile(file.path, mimeType: normalizedMimeType)],
+        files: xFiles,
         text: normalizedText,
         subject: normalizedSubject,
         sharePositionOrigin: sharePositionOrigin,

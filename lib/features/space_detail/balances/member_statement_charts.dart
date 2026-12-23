@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 
+import 'package:collections/core/database/seed.dart' as seed show selfPersonId;
 import 'package:collections/core/domain/domain.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/common/enum_labels.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart' hide TextDirection;
 
@@ -124,7 +126,36 @@ String _resolvePersonName(
   String personId, {
   required Map<String, Person> peopleById,
   MemberStatement? statement,
+  bool forExport = false,
+  String selfPersonId = seed.selfPersonId,
 }) {
+  if (forExport) {
+    Person? fallbackPerson;
+    if (statement != null && personId == statement.member.id) {
+      fallbackPerson = statement.member;
+    }
+    final fromMap = peopleById[personId]?.name.trim() ?? '';
+    if (fromMap.isNotEmpty || fallbackPerson != null) {
+      return resolveExportPersonName(
+        personId,
+        peopleById: peopleById,
+        selfPersonId: selfPersonId,
+        fallbackPerson: fallbackPerson,
+      );
+    }
+    if (statement != null) {
+      for (final peer in statement.peers) {
+        if (peer.personId == personId && peer.name.trim().isNotEmpty) {
+          final trimmed = peer.name.trim();
+          if (personId == selfPersonId && isDefaultSelfName(trimmed)) {
+            return defaultExportSenderLabel;
+          }
+          return trimmed;
+        }
+      }
+    }
+    return personId == selfPersonId ? defaultExportSenderLabel : 'Member';
+  }
   final fromMap = peopleById[personId]?.name;
   if (fromMap != null && fromMap.isNotEmpty) return fromMap;
   if (statement != null) {
@@ -138,6 +169,21 @@ String _resolvePersonName(
     }
   }
   return 'Member';
+}
+
+String _resolveMemberDisplayName(
+  MemberStatement statement, {
+  required Map<String, Person> peopleById,
+  required bool forExport,
+  required String selfPersonId,
+}) {
+  if (!forExport) return statement.member.name;
+  return resolveExportPersonName(
+    statement.member.id,
+    peopleById: peopleById,
+    selfPersonId: selfPersonId,
+    fallbackPerson: statement.member,
+  );
 }
 
 String _expenseCountLabel(int count) =>
@@ -211,6 +257,8 @@ class _AmountDisplay extends StatelessWidget {
 /// High-clarity verdict hero card summarizing who pays whom and key KPIs.
 class MemberSettlementHeroCard extends StatelessWidget {
   final MemberStatement statement;
+  final Map<String, Person> peopleById;
+  final String selfPersonId;
   final bool forExport;
   final bool trimZeroDecimals;
   final String? locale;
@@ -218,6 +266,8 @@ class MemberSettlementHeroCard extends StatelessWidget {
   const MemberSettlementHeroCard({
     super.key,
     required this.statement,
+    this.peopleById = const {},
+    this.selfPersonId = seed.selfPersonId,
     this.forExport = false,
     this.trimZeroDecimals = true,
     this.locale,
@@ -229,6 +279,12 @@ class MemberSettlementHeroCard extends StatelessWidget {
     final theme = Theme.of(context);
     final currency = statement.space.currencyCode;
     final dateSpan = _formatDateSpan(statement);
+    final memberDisplayName = _resolveMemberDisplayName(
+      statement,
+      peopleById: peopleById,
+      forExport: forExport,
+      selfPersonId: selfPersonId,
+    );
 
     final Color headerTint;
     final Color stripColor;
@@ -297,7 +353,7 @@ class MemberSettlementHeroCard extends StatelessWidget {
                     Row(
                       children: [
                         PersonAvatar(
-                          name: statement.member.name,
+                          name: memberDisplayName,
                           colorKey: statement.member.avatarColorKey,
                           size: 48,
                         ),
@@ -308,7 +364,7 @@ class MemberSettlementHeroCard extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                statement.member.name,
+                                memberDisplayName,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.titleLarge,
@@ -330,6 +386,9 @@ class MemberSettlementHeroCard extends StatelessWidget {
                     const SizedBox(height: AppSpacing.lg),
                     _HeroVerdictSection(
                       statement: statement,
+                      memberDisplayName: memberDisplayName,
+                      peopleById: peopleById,
+                      selfPersonId: selfPersonId,
                       verdictColor: verdictColor,
                       currency: currency,
                       forExport: forExport,
@@ -442,6 +501,9 @@ class MemberSettlementHeroCard extends StatelessWidget {
 
 class _HeroVerdictSection extends StatelessWidget {
   final MemberStatement statement;
+  final String memberDisplayName;
+  final Map<String, Person> peopleById;
+  final String selfPersonId;
   final Color verdictColor;
   final String currency;
   final bool forExport;
@@ -450,6 +512,9 @@ class _HeroVerdictSection extends StatelessWidget {
 
   const _HeroVerdictSection({
     required this.statement,
+    required this.memberDisplayName,
+    required this.peopleById,
+    required this.selfPersonId,
     required this.verdictColor,
     required this.currency,
     required this.forExport,
@@ -511,11 +576,18 @@ class _HeroVerdictSection extends StatelessWidget {
 
     if (statement.finalTransfers.length == 1) {
       final transfer = statement.finalTransfers.first;
+      final counterpartyName = _resolvePersonName(
+        transfer.counterpartyId,
+        peopleById: peopleById,
+        statement: statement,
+        forExport: forExport,
+        selfPersonId: selfPersonId,
+      );
       final label =
           transfer.isOutgoing ? 'Final payment' : 'Amount to receive';
       final direction = transfer.isOutgoing
-          ? '${statement.member.name} pays ${transfer.counterpartyName}'
-          : '${transfer.counterpartyName} pays ${statement.member.name}';
+          ? '$memberDisplayName pays $counterpartyName'
+          : '$counterpartyName pays $memberDisplayName';
       final upiId = transfer.isOutgoing
           ? _cleanUpi(transfer.counterpartyUpiId)
           : _cleanUpi(statement.member.upiId);
@@ -615,6 +687,10 @@ class _HeroVerdictSection extends StatelessWidget {
             _TransferBulletPill(
               transfer: statement.finalTransfers[i],
               statement: statement,
+              memberDisplayName: memberDisplayName,
+              peopleById: peopleById,
+              selfPersonId: selfPersonId,
+              forExport: forExport,
               currency: currency,
               trimZeroDecimals: trimZeroDecimals,
               locale: locale,
@@ -631,6 +707,10 @@ class _HeroVerdictSection extends StatelessWidget {
 class _TransferBulletPill extends StatelessWidget {
   final MemberStatementTransfer transfer;
   final MemberStatement statement;
+  final String memberDisplayName;
+  final Map<String, Person> peopleById;
+  final String selfPersonId;
+  final bool forExport;
   final String currency;
   final bool trimZeroDecimals;
   final String? locale;
@@ -638,6 +718,10 @@ class _TransferBulletPill extends StatelessWidget {
   const _TransferBulletPill({
     required this.transfer,
     required this.statement,
+    required this.memberDisplayName,
+    required this.peopleById,
+    required this.selfPersonId,
+    required this.forExport,
     required this.currency,
     required this.trimZeroDecimals,
     this.locale,
@@ -648,9 +732,16 @@ class _TransferBulletPill extends StatelessWidget {
     final palette = context.palette;
     final theme = Theme.of(context);
     final accent = transfer.isOutgoing ? palette.outflow : palette.inflow;
+    final counterpartyName = _resolvePersonName(
+      transfer.counterpartyId,
+      peopleById: peopleById,
+      statement: statement,
+      forExport: forExport,
+      selfPersonId: selfPersonId,
+    );
     final direction = transfer.isOutgoing
-        ? '${statement.member.name} pays ${transfer.counterpartyName}'
-        : '${transfer.counterpartyName} pays ${statement.member.name}';
+        ? '$memberDisplayName pays $counterpartyName'
+        : '$counterpartyName pays $memberDisplayName';
     final upiId = transfer.isOutgoing
         ? _cleanUpi(transfer.counterpartyUpiId)
         : _cleanUpi(statement.member.upiId);
@@ -1406,12 +1497,18 @@ class _BalanceWaterfallPainter extends CustomPainter {
 /// Paired horizontal bar comparison showing Paid vs Fair Share for every member.
 class TripPaidVsShareCard extends StatelessWidget {
   final MemberStatement statement;
+  final Map<String, Person> peopleById;
+  final String selfPersonId;
+  final bool forExport;
   final bool trimZeroDecimals;
   final String? locale;
 
   const TripPaidVsShareCard({
     super.key,
     required this.statement,
+    this.peopleById = const {},
+    this.selfPersonId = seed.selfPersonId,
+    this.forExport = false,
     this.trimZeroDecimals = true,
     this.locale,
   });
@@ -1422,6 +1519,12 @@ class TripPaidVsShareCard extends StatelessWidget {
     final theme = Theme.of(context);
     final currency = statement.space.currencyCode;
     final total = statement.tripTotalExpenseMinor;
+    final memberDisplayName = _resolveMemberDisplayName(
+      statement,
+      peopleById: peopleById,
+      forExport: forExport,
+      selfPersonId: selfPersonId,
+    );
 
     final memberRatio =
         total <= 0 ? 0.0 : (statement.memberPaidMinor / total).clamp(0.0, 1.0);
@@ -1490,7 +1593,7 @@ class TripPaidVsShareCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  '${statement.member.name} paid $memberPct%',
+                  '$memberDisplayName paid $memberPct%',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelSmall?.copyWith(
@@ -1564,6 +1667,10 @@ class TripPaidVsShareCard extends StatelessWidget {
             for (var i = 0; i < statement.peers.length; i++) ...[
               _PeerComparisonRow(
                 peer: statement.peers[i],
+                statement: statement,
+                peopleById: peopleById,
+                selfPersonId: selfPersonId,
+                forExport: forExport,
                 globalMaxMinor: globalMax,
                 currency: currency,
                 trimZeroDecimals: trimZeroDecimals,
@@ -1580,6 +1687,10 @@ class TripPaidVsShareCard extends StatelessWidget {
 
 class _PeerComparisonRow extends StatelessWidget {
   final MemberStatementPeer peer;
+  final MemberStatement statement;
+  final Map<String, Person> peopleById;
+  final String selfPersonId;
+  final bool forExport;
   final int globalMaxMinor;
   final String currency;
   final bool trimZeroDecimals;
@@ -1587,6 +1698,10 @@ class _PeerComparisonRow extends StatelessWidget {
 
   const _PeerComparisonRow({
     required this.peer,
+    required this.statement,
+    required this.peopleById,
+    required this.selfPersonId,
+    required this.forExport,
     required this.globalMaxMinor,
     required this.currency,
     required this.trimZeroDecimals,
@@ -1598,6 +1713,13 @@ class _PeerComparisonRow extends StatelessWidget {
     final palette = context.palette;
     final theme = Theme.of(context);
     final isTarget = peer.isTargetMember;
+    final peerDisplayName = _resolvePersonName(
+      peer.personId,
+      peopleById: peopleById,
+      statement: statement,
+      forExport: forExport,
+      selfPersonId: selfPersonId,
+    );
 
     final paidRatio = globalMaxMinor <= 0
         ? 0.0
@@ -1662,7 +1784,7 @@ class _PeerComparisonRow extends StatelessWidget {
           Row(
             children: [
               PersonAvatar(
-                name: peer.name,
+                name: peerDisplayName,
                 colorKey: peer.avatarColorKey,
                 size: 28,
                 isSelf: isTarget,
@@ -1670,7 +1792,7 @@ class _PeerComparisonRow extends StatelessWidget {
               const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Text(
-                  peer.name,
+                  peerDisplayName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodyMedium?.copyWith(
@@ -2312,6 +2434,8 @@ class MemberExpenseLedgerItem extends StatelessWidget {
   final String currencyCode;
   final Map<String, Person> peopleById;
   final MemberStatement? statement;
+  final bool forExport;
+  final String selfPersonId;
   final bool trimZeroDecimals;
   final String? locale;
   final VoidCallback? onTap;
@@ -2322,6 +2446,8 @@ class MemberExpenseLedgerItem extends StatelessWidget {
     required this.currencyCode,
     this.peopleById = const {},
     this.statement,
+    this.forExport = false,
+    this.selfPersonId = seed.selfPersonId,
     this.trimZeroDecimals = true,
     this.locale,
     this.onTap,
@@ -2335,6 +2461,8 @@ class MemberExpenseLedgerItem extends StatelessWidget {
       sorted.first.key,
       peopleById: peopleById,
       statement: statement,
+      forExport: forExport,
+      selfPersonId: selfPersonId,
     );
     if (sorted.length == 1) return first;
     if (sorted.length == 2) {
@@ -2342,6 +2470,8 @@ class MemberExpenseLedgerItem extends StatelessWidget {
         sorted[1].key,
         peopleById: peopleById,
         statement: statement,
+        forExport: forExport,
+        selfPersonId: selfPersonId,
       );
       return '$first & $second';
     }
@@ -2561,20 +2691,36 @@ class MemberExpenseLedgerItem extends StatelessWidget {
 
 /// Complete, fixed-width non-scrolling infographic card designed for crisp
 /// off-screen PNG capture via [RepaintBoundary].
+///
+/// Supports optional pagination parameters so very long trips can be split
+/// across multiple crisp PNG pages while keeping single-page rendering as the
+/// default.
 class MemberStatementExportCard extends StatelessWidget {
   final MemberStatement statement;
   final Map<String, Person> peopleById;
+  final String selfPersonId;
   final bool trimZeroDecimals;
   final String? locale;
   final double width;
+  final bool includeSummarySections;
+  final List<MemberStatementExpenseLine>? expenseLinesOverride;
+  final bool includeReconciliationAndSettlements;
+  final int? pageNumber;
+  final int? totalPages;
 
   const MemberStatementExportCard({
     super.key,
     required this.statement,
     this.peopleById = const {},
+    this.selfPersonId = seed.selfPersonId,
     this.trimZeroDecimals = true,
     this.locale,
     this.width = 420,
+    this.includeSummarySections = true,
+    this.expenseLinesOverride,
+    this.includeReconciliationAndSettlements = true,
+    this.pageNumber,
+    this.totalPages,
   });
 
   @override
@@ -2589,6 +2735,18 @@ class MemberStatementExportCard extends StatelessWidget {
           locale: locale,
         );
     final diffMinor = statement.memberPaidMinor - statement.memberShareMinor;
+    final lines = expenseLinesOverride ?? statement.includedExpenseLines;
+    final isMultiPage =
+        pageNumber != null && totalPages != null && totalPages! > 1;
+    final memberDisplayName = resolveExportPersonName(
+      statement.member.id,
+      peopleById: peopleById,
+      selfPersonId: selfPersonId,
+      fallbackPerson: statement.member,
+    );
+    final showExpensesCard = includeSummarySections ||
+        lines.isNotEmpty ||
+        includeReconciliationAndSettlements;
 
     return Material(
       type: MaterialType.transparency,
@@ -2631,132 +2789,167 @@ class MemberStatementExportCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (isMultiPage) ...[
+                  const SizedBox(width: AppSpacing.sm),
+                  Text(
+                    'Page $pageNumber of $totalPages',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: palette.inkSecondary,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 10,
+                    ),
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: AppSpacing.md),
 
-            // 2. Hero verdict card (static, frame-1 ready)
-            MemberSettlementHeroCard(
-              statement: statement,
-              forExport: true,
-              trimZeroDecimals: trimZeroDecimals,
-              locale: locale,
-            ),
-            const SizedBox(height: AppSpacing.md),
+            if (includeSummarySections) ...[
+              // 2. Hero verdict card (static, frame-1 ready)
+              MemberSettlementHeroCard(
+                statement: statement,
+                peopleById: peopleById,
+                selfPersonId: selfPersonId,
+                forExport: true,
+                trimZeroDecimals: trimZeroDecimals,
+                locale: locale,
+              ),
+              const SizedBox(height: AppSpacing.md),
 
-            // 3. Balance waterfall bridge
-            BalanceWaterfallCard(
-              statement: statement,
-              trimZeroDecimals: trimZeroDecimals,
-              locale: locale,
-            ),
-            const SizedBox(height: AppSpacing.md),
+              // 3. Balance waterfall bridge
+              BalanceWaterfallCard(
+                statement: statement,
+                trimZeroDecimals: trimZeroDecimals,
+                locale: locale,
+              ),
+              const SizedBox(height: AppSpacing.md),
 
-            // 4. Paid vs fair share across members
-            TripPaidVsShareCard(
-              statement: statement,
-              trimZeroDecimals: trimZeroDecimals,
-              locale: locale,
-            ),
-            const SizedBox(height: AppSpacing.md),
+              // 4. Paid vs fair share across members
+              TripPaidVsShareCard(
+                statement: statement,
+                peopleById: peopleById,
+                selfPersonId: selfPersonId,
+                forExport: true,
+                trimZeroDecimals: trimZeroDecimals,
+                locale: locale,
+              ),
+              const SizedBox(height: AppSpacing.md),
 
-            // 5. Category ring + common vs specific + excluded reassurance
-            MemberShareCompositionCard(
-              statement: statement,
-              trimZeroDecimals: trimZeroDecimals,
-              locale: locale,
-            ),
-            const SizedBox(height: AppSpacing.md),
+              // 5. Category ring + common vs specific + excluded reassurance
+              MemberShareCompositionCard(
+                statement: statement,
+                trimZeroDecimals: trimZeroDecimals,
+                locale: locale,
+              ),
+              const SizedBox(height: AppSpacing.md),
+            ] else ...[
+              Text(
+                "${statement.space.title} · $memberDisplayName's expenses (cont.)",
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: palette.inkPrimary,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+            ],
 
-            // 6. Complete itemized expenses
-            _StatementCard(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Itemized expenses',
-                          style: theme.textTheme.titleMedium,
+            // 6. Itemized expenses (full list or paginated slice)
+            if (showExpensesCard)
+              _StatementCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Itemized expenses',
+                            style: theme.textTheme.titleMedium,
+                          ),
                         ),
-                      ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.sm,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.surfaceRaised,
+                            borderRadius: AppRadii.pillBorder,
+                          ),
+                          child: Text(
+                            isMultiPage
+                                ? '${lines.length} of ${statement.includedExpenseLines.length}'
+                                : '${lines.length}',
+                            style: AppTypography.amountSmall(palette).copyWith(
+                              fontSize: 11.5,
+                              color: palette.inkSecondary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    if (lines.isEmpty)
+                      Text(
+                        'No expenses involving $memberDisplayName yet.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: palette.inkMuted,
+                        ),
+                      )
+                    else ...[
+                      for (var i = 0; i < lines.length; i++) ...[
+                        MemberExpenseLedgerItem(
+                          line: lines[i],
+                          currencyCode: currency,
+                          peopleById: peopleById,
+                          statement: statement,
+                          forExport: true,
+                          selfPersonId: selfPersonId,
+                          trimZeroDecimals: trimZeroDecimals,
+                          locale: locale,
+                        ),
+                        if (i < lines.length - 1)
+                          Divider(
+                            height: AppSpacing.lg + 4,
+                            color: palette.hairline,
+                          ),
+                      ],
+                    ],
+                    if (includeReconciliationAndSettlements) ...[
+                      const SizedBox(height: AppSpacing.md),
                       Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.sm,
-                          vertical: 2,
+                          horizontal: AppSpacing.md,
+                          vertical: AppSpacing.sm + 2,
                         ),
                         decoration: BoxDecoration(
                           color: palette.surfaceRaised,
-                          borderRadius: AppRadii.pillBorder,
+                          borderRadius: AppRadii.mdBorder,
                         ),
                         child: Text(
-                          '${statement.includedExpenseLines.length}',
+                          'Total paid ${fmt(statement.memberPaidMinor)} '
+                          '$_minusSign Total share ${fmt(statement.memberShareMinor)} '
+                          '= ${_formatSignedMoney(diffMinor, currency, trimZeroDecimals: trimZeroDecimals, locale: locale)}',
+                          textAlign: TextAlign.center,
                           style: AppTypography.amountSmall(palette).copyWith(
-                            fontSize: 11.5,
-                            color: palette.inkSecondary,
+                            fontSize: 12,
+                            color: palette.inkPrimary,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                     ],
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                  if (statement.includedExpenseLines.isEmpty)
-                    Text(
-                      'No expenses involving ${statement.member.name} yet.',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: palette.inkMuted,
-                      ),
-                    )
-                  else ...[
-                    for (var i = 0;
-                        i < statement.includedExpenseLines.length;
-                        i++) ...[
-                      MemberExpenseLedgerItem(
-                        line: statement.includedExpenseLines[i],
-                        currencyCode: currency,
-                        peopleById: peopleById,
-                        statement: statement,
-                        trimZeroDecimals: trimZeroDecimals,
-                        locale: locale,
-                      ),
-                      if (i < statement.includedExpenseLines.length - 1)
-                        Divider(
-                          height: AppSpacing.lg + 4,
-                          color: palette.hairline,
-                        ),
-                    ],
                   ],
-                  const SizedBox(height: AppSpacing.md),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.md,
-                      vertical: AppSpacing.sm + 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: palette.surfaceRaised,
-                      borderRadius: AppRadii.mdBorder,
-                    ),
-                    child: Text(
-                      'Total paid ${fmt(statement.memberPaidMinor)} '
-                      '$_minusSign Total share ${fmt(statement.memberShareMinor)} '
-                      '= ${_formatSignedMoney(diffMinor, currency, trimZeroDecimals: trimZeroDecimals, locale: locale)}',
-                      textAlign: TextAlign.center,
-                      style: AppTypography.amountSmall(palette).copyWith(
-                        fontSize: 12,
-                        color: palette.inkPrimary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
 
-            // 7. Recorded settlements (only if present)
-            if (statement.memberSettlements.isNotEmpty) ...[
+            // 7. Recorded settlements (final page only, if present)
+            if (includeReconciliationAndSettlements &&
+                statement.memberSettlements.isNotEmpty) ...[
               const SizedBox(height: AppSpacing.md),
               _StatementCard(
                 child: Column(
@@ -2775,6 +2968,8 @@ class MemberStatementExportCard extends StatelessWidget {
                         settlement: statement.memberSettlements[i],
                         statement: statement,
                         peopleById: peopleById,
+                        forExport: true,
+                        selfPersonId: selfPersonId,
                         currency: currency,
                         trimZeroDecimals: trimZeroDecimals,
                         locale: locale,
@@ -2795,15 +2990,23 @@ class MemberStatementExportCard extends StatelessWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(
-                  Icons.verified_outlined,
-                  size: 13,
-                  color: palette.inkMuted,
-                ),
-                const SizedBox(width: 5),
+                if (includeReconciliationAndSettlements) ...[
+                  Icon(
+                    Icons.verified_outlined,
+                    size: 13,
+                    color: palette.inkMuted,
+                  ),
+                  const SizedBox(width: 5),
+                ],
                 Flexible(
                   child: Text(
-                    'Generated with Collections · All totals verified',
+                    includeReconciliationAndSettlements
+                        ? (isMultiPage
+                            ? 'Generated with Collections · All totals verified · Page $pageNumber of $totalPages'
+                            : 'Generated with Collections · All totals verified')
+                        : (isMultiPage
+                            ? 'Continued on page ${pageNumber! + 1} · Page $pageNumber of $totalPages'
+                            : 'Generated with Collections'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.labelSmall?.copyWith(
@@ -2824,6 +3027,8 @@ class _RecordedSettlementRow extends StatelessWidget {
   final Settlement settlement;
   final MemberStatement statement;
   final Map<String, Person> peopleById;
+  final bool forExport;
+  final String selfPersonId;
   final String currency;
   final bool trimZeroDecimals;
   final String? locale;
@@ -2832,6 +3037,8 @@ class _RecordedSettlementRow extends StatelessWidget {
     required this.settlement,
     required this.statement,
     required this.peopleById,
+    this.forExport = false,
+    this.selfPersonId = seed.selfPersonId,
     required this.currency,
     required this.trimZeroDecimals,
     this.locale,
@@ -2845,11 +3052,15 @@ class _RecordedSettlementRow extends StatelessWidget {
       settlement.fromPersonId,
       peopleById: peopleById,
       statement: statement,
+      forExport: forExport,
+      selfPersonId: selfPersonId,
     );
     final toName = _resolvePersonName(
       settlement.toPersonId,
       peopleById: peopleById,
       statement: statement,
+      forExport: forExport,
+      selfPersonId: selfPersonId,
     );
     final isOutgoing = settlement.fromPersonId == statement.member.id;
     final note = settlement.note?.trim() ?? '';

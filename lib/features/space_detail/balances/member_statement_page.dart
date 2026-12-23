@@ -15,12 +15,15 @@ import 'member_statement.dart';
 import 'member_statement_charts.dart';
 import 'member_statement_share.dart';
 
-/// Full, reconciled visual settlement statement for a single member inside a
-/// [Space], with interactive member switching, expense filtering, and PNG /
+/// Embeddable, reconciled visual settlement statement view for a member inside
+/// a [Space], with interactive member switching, expense filtering, and PNG /
 /// text sharing.
-class MemberStatementPage extends StatefulWidget {
+///
+/// Designed to live either inside [MemberStatementPage] or directly inside a
+/// tab (such as `SpaceModule.statements`) without nesting a [Scaffold].
+class MemberStatementView extends StatefulWidget {
   final Space space;
-  final Person person;
+  final Person? initialPerson;
   final Map<String, Person> peopleById;
   final List<Person> members;
   final Map<String, Category> categoriesById;
@@ -29,20 +32,33 @@ class MemberStatementPage extends StatefulWidget {
   final String selfPersonId;
   final bool trimZeroDecimals;
 
+  final ValueChanged<Person>? onActivePersonChanged;
+  final void Function(
+    MemberStatement? statement,
+    Map<String, Person> peopleById,
+    bool hasError,
+  )? onStatementStateChanged;
+
   final Future<Uint8List> Function()? renderPngOverride;
+  final Future<List<Uint8List>> Function()? renderPngPagesOverride;
   final Future<void> Function(
     Uint8List bytes,
     String fileName,
     String caption,
     String subject,
   )? shareImageOverride;
+  final Future<void> Function(
+    List<({Uint8List bytes, String fileName})> pages,
+    String caption,
+    String subject,
+  )? shareImagesOverride;
   final Future<void> Function(String text, String subject)? shareTextOverride;
   final Future<void> Function(String text)? copyTextOverride;
 
-  const MemberStatementPage({
+  const MemberStatementView({
     super.key,
     required this.space,
-    required this.person,
+    this.initialPerson,
     required this.peopleById,
     this.members = const [],
     this.categoriesById = const {},
@@ -50,40 +66,49 @@ class MemberStatementPage extends StatefulWidget {
     required this.settlementRepo,
     this.selfPersonId = seed.selfPersonId,
     this.trimZeroDecimals = true,
+    this.onActivePersonChanged,
+    this.onStatementStateChanged,
     this.renderPngOverride,
+    this.renderPngPagesOverride,
     this.shareImageOverride,
+    this.shareImagesOverride,
     this.shareTextOverride,
     this.copyTextOverride,
   });
 
   @override
-  State<MemberStatementPage> createState() => _MemberStatementPageState();
+  State<MemberStatementView> createState() => _MemberStatementViewState();
 }
 
-class _MemberStatementPageState extends State<MemberStatementPage> {
+class _MemberStatementViewState extends State<MemberStatementView> {
   StreamSubscription<List<TransactionWithDetails>>? _txSub;
   StreamSubscription<SpaceBalanceDetails>? _balanceSub;
 
   List<TransactionWithDetails>? _transactions;
   SpaceBalanceDetails? _balanceDetails;
-  Object? _error;
+  Object? _txError;
+  Object? _balanceError;
 
-  late String _activeMemberId;
+  String? _activeMemberId;
   bool _showAllTripExpenses = false;
+
+  bool get _hasError => _txError != null || _balanceError != null;
 
   @override
   void initState() {
     super.initState();
-    _activeMemberId = widget.person.id;
+    _activeMemberId = _pickInitialMemberId();
     _subscribe();
   }
 
   @override
-  void didUpdateWidget(covariant MemberStatementPage oldWidget) {
+  void didUpdateWidget(covariant MemberStatementView oldWidget) {
     super.didUpdateWidget(oldWidget);
     final spaceChanged = oldWidget.space.id != widget.space.id;
-    if (spaceChanged || oldWidget.person.id != widget.person.id) {
-      _activeMemberId = widget.person.id;
+    final initialPersonChanged =
+        oldWidget.initialPerson?.id != widget.initialPerson?.id;
+    if (spaceChanged || initialPersonChanged) {
+      _activeMemberId = _pickInitialMemberId();
       _showAllTripExpenses = false;
     }
     if (spaceChanged ||
@@ -91,7 +116,8 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
         oldWidget.settlementRepo != widget.settlementRepo) {
       _transactions = null;
       _balanceDetails = null;
-      _error = null;
+      _txError = null;
+      _balanceError = null;
       _subscribe();
     }
   }
@@ -101,6 +127,41 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
     _txSub?.cancel();
     _balanceSub?.cancel();
     super.dispose();
+  }
+
+  String? _pickInitialMemberId() {
+    final initial = widget.initialPerson;
+    if (initial != null) return initial.id;
+    if (widget.peopleById.containsKey(widget.selfPersonId) ||
+        widget.members.any((m) => m.id == widget.selfPersonId)) {
+      return widget.selfPersonId;
+    }
+    if (widget.members.isNotEmpty) return widget.members.first.id;
+    if (widget.peopleById.isNotEmpty) return widget.peopleById.keys.first;
+    return null;
+  }
+
+  void _notifyParentState({
+    Person? activePerson,
+    required bool notifyPerson,
+  }) {
+    final resolvedPeople = _buildPeopleMap();
+    final participants = _buildParticipantList(
+      resolvedPeople,
+      _balanceDetails,
+      _transactions,
+    );
+    final resolvedActive = activePerson ??
+        _resolveActivePerson(resolvedPeople, participants);
+    if (notifyPerson && resolvedActive != null) {
+      widget.onActivePersonChanged?.call(resolvedActive);
+    }
+    final statement = _computeStatement(
+      resolvedPeople,
+      resolvedActive,
+      participants,
+    );
+    widget.onStatementStateChanged?.call(statement, resolvedPeople, _hasError);
   }
 
   void _subscribe() {
@@ -113,12 +174,14 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
         if (!mounted) return;
         setState(() {
           _transactions = items;
-          _error = null;
+          _txError = null;
         });
+        _notifyParentState(notifyPerson: false);
       },
       onError: (Object error) {
         if (!mounted) return;
-        setState(() => _error = error);
+        setState(() => _txError = error);
+        _notifyParentState(notifyPerson: false);
       },
     );
 
@@ -128,30 +191,36 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
         if (!mounted) return;
         setState(() {
           _balanceDetails = details;
-          _error = null;
+          _balanceError = null;
         });
+        _notifyParentState(notifyPerson: false);
       },
       onError: (Object error) {
         if (!mounted) return;
-        setState(() => _error = error);
+        setState(() => _balanceError = error);
+        _notifyParentState(notifyPerson: false);
       },
     );
   }
 
   void _retry() {
     setState(() {
-      _error = null;
+      _txError = null;
+      _balanceError = null;
       _transactions = null;
       _balanceDetails = null;
     });
+    _notifyParentState(notifyPerson: false);
     _subscribe();
   }
 
   Map<String, Person> _buildPeopleMap() {
+    final initial = widget.initialPerson;
     return <String, Person>{
       ...widget.peopleById,
       for (final p in widget.members) p.id: p,
-      widget.person.id: widget.peopleById[widget.person.id] ?? widget.person,
+      if (initial != null)
+        initial.id: widget.peopleById[initial.id] ?? initial,
     };
   }
 
@@ -171,7 +240,11 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
       }
     }
 
-    addPersonId(widget.person.id);
+    if (widget.initialPerson != null) {
+      addPersonId(widget.initialPerson!.id);
+    } else if (resolvedPeople.containsKey(widget.selfPersonId)) {
+      addPersonId(widget.selfPersonId);
+    }
     for (final m in widget.members) {
       addPersonId(m.id);
     }
@@ -200,8 +273,42 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
     return participants;
   }
 
-  Person _resolveActivePerson(Map<String, Person> resolvedPeople) {
-    return resolvedPeople[_activeMemberId] ?? widget.person;
+  Person? _resolveActivePerson(
+    Map<String, Person> resolvedPeople,
+    List<Person> participants,
+  ) {
+    final activeId = _activeMemberId;
+    if (activeId != null && resolvedPeople.containsKey(activeId)) {
+      return resolvedPeople[activeId];
+    }
+    if (widget.initialPerson != null) return widget.initialPerson;
+    if (participants.isNotEmpty) return participants.first;
+    if (resolvedPeople.containsKey(widget.selfPersonId)) {
+      return resolvedPeople[widget.selfPersonId];
+    }
+    return resolvedPeople.values.firstOrNull;
+  }
+
+  MemberStatement? _computeStatement(
+    Map<String, Person> resolvedPeople,
+    Person? activePerson,
+    List<Person> participants,
+  ) {
+    final transactions = _transactions;
+    final balanceDetails = _balanceDetails;
+    if (transactions == null || balanceDetails == null || activePerson == null) {
+      return null;
+    }
+    return computeMemberStatement(
+      space: widget.space,
+      member: activePerson,
+      transactions: transactions,
+      balanceDetails: balanceDetails,
+      peopleById: resolvedPeople,
+      spaceMembers: participants,
+      categoriesById: widget.categoriesById,
+      selfPersonId: widget.selfPersonId,
+    );
   }
 
   String _fmt(int minor) => Money(minor, widget.space.currencyCode)
@@ -233,9 +340,12 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
       context,
       statement: statement,
       peopleById: peopleById,
+      selfPersonId: widget.selfPersonId,
       trimZeroDecimals: widget.trimZeroDecimals,
       renderPngOverride: widget.renderPngOverride,
+      renderPngPagesOverride: widget.renderPngPagesOverride,
       shareImageOverride: widget.shareImageOverride,
+      shareImagesOverride: widget.shareImagesOverride,
       shareTextOverride: widget.shareTextOverride,
       copyTextOverride: widget.copyTextOverride,
     );
@@ -246,7 +356,6 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
     final palette = context.palette;
     final theme = Theme.of(context);
     final resolvedPeople = _buildPeopleMap();
-    final activePerson = _resolveActivePerson(resolvedPeople);
     final transactions = _transactions;
     final balanceDetails = _balanceDetails;
     final participants = _buildParticipantList(
@@ -254,29 +363,443 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
       balanceDetails,
       transactions,
     );
+    final activePerson = _resolveActivePerson(resolvedPeople, participants);
 
-    final statement = (transactions != null && balanceDetails != null)
-        ? computeMemberStatement(
-            space: widget.space,
-            member: activePerson,
-            transactions: transactions,
-            balanceDetails: balanceDetails,
-            peopleById: resolvedPeople,
-            spaceMembers: participants,
-            categoriesById: widget.categoriesById,
-            selfPersonId: widget.selfPersonId,
-          )
-        : null;
+    if (_hasError) {
+      return ErrorRecoveryView(
+        title: 'Could not load statement',
+        message: 'Try again in a moment.',
+        onRetry: _retry,
+      );
+    }
 
-    final displayedLines = statement == null
-        ? const <MemberStatementExpenseLine>[]
-        : (_showAllTripExpenses
-            ? statement.allExpenseLines
-            : statement.includedExpenseLines);
+    if (transactions == null || balanceDetails == null) {
+      return Center(
+        child: CircularProgressIndicator(
+          strokeWidth: 2.5,
+          color: palette.accent,
+        ),
+      );
+    }
 
-    final showSimplificationCard = statement != null &&
-        statement.directTransfers.isNotEmpty &&
+    if (activePerson == null) {
+      return const EmptyStateView(
+        icon: Icons.people_outline_rounded,
+        title: 'No members yet',
+        message: 'Add members and expenses to see reconciled statements.',
+      );
+    }
+
+    final statement = computeMemberStatement(
+      space: widget.space,
+      member: activePerson,
+      transactions: transactions,
+      balanceDetails: balanceDetails,
+      peopleById: resolvedPeople,
+      spaceMembers: participants,
+      categoriesById: widget.categoriesById,
+      selfPersonId: widget.selfPersonId,
+    );
+
+    final displayedLines = _showAllTripExpenses
+        ? statement.allExpenseLines
+        : statement.includedExpenseLines;
+
+    final showSimplificationCard = statement.directTransfers.isNotEmpty &&
         !_sameTransfers(statement.directTransfers, statement.finalTransfers);
+
+    return CustomScrollView(
+      slivers: [
+        if (participants.length > 1)
+          SliverPadding(
+            padding: const EdgeInsets.only(
+              top: AppSpacing.md,
+              bottom: AppSpacing.xs,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: _MemberSwitcherStrip(
+                participants: participants,
+                activeMemberId: activePerson.id,
+                selfPersonId: widget.selfPersonId,
+                onSelect: (personId) {
+                  if (personId == activePerson.id) return;
+                  unawaited(AppHaptics.selection());
+                  setState(() {
+                    _activeMemberId = personId;
+                    _showAllTripExpenses = false;
+                  });
+                  _notifyParentState(
+                    activePerson: resolvedPeople[personId],
+                    notifyPerson: true,
+                  );
+                },
+              ),
+            ),
+          ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.md,
+            AppSpacing.lg,
+            0,
+          ),
+          sliver: SliverToBoxAdapter(
+            child: MemberSettlementHeroCard(
+              statement: statement,
+              peopleById: resolvedPeople,
+              selfPersonId: widget.selfPersonId,
+              trimZeroDecimals: widget.trimZeroDecimals,
+            ),
+          ),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            AppSpacing.md,
+            AppSpacing.lg,
+            AppSpacing.sm,
+          ),
+          sliver: SliverToBoxAdapter(
+            child: SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                key: const Key('statement_primary_share_button'),
+                onPressed: () => unawaited(
+                  _openShareSheet(statement, resolvedPeople),
+                ),
+                icon: const Icon(Icons.share_rounded, size: 18),
+                label: Text(
+                  isDefaultSelfName(activePerson.name)
+                      ? 'Share your statement'
+                      : "Share ${activePerson.name}'s statement",
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (statement.tripExpenseCount == 0 &&
+            statement.memberSettlements.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: EmptyStateView(
+              icon: Icons.receipt_long_outlined,
+              title: 'No trip expenses yet',
+              message: isDefaultSelfName(activePerson.name)
+                  ? 'Add expenses to see your reconciled statement.'
+                  : "Add expenses to see ${activePerson.name}'s reconciled statement.",
+            ),
+          )
+        else ...[
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.sm,
+              AppSpacing.lg,
+              0,
+            ),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  BalanceWaterfallCard(
+                    statement: statement,
+                    trimZeroDecimals: widget.trimZeroDecimals,
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                  TripPaidVsShareCard(
+                    statement: statement,
+                    peopleById: resolvedPeople,
+                    selfPersonId: widget.selfPersonId,
+                    trimZeroDecimals: widget.trimZeroDecimals,
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                  MemberShareCompositionCard(
+                    statement: statement,
+                    trimZeroDecimals: widget.trimZeroDecimals,
+                  ),
+                  if (showSimplificationCard) ...[
+                    const SizedBox(height: AppSpacing.md),
+                    _SimplificationExplainerCard(
+                      statement: statement,
+                      formatAmount: _fmt,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (statement.tripExpenseCount > 0) ...[
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.only(top: AppSpacing.sm),
+                child: LedgerSectionHeader(
+                  title: 'Expense breakdown',
+                ),
+              ),
+            ),
+            if (statement.excludedExpenseCount > 0)
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  0,
+                  AppSpacing.lg,
+                  AppSpacing.md,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: SlidingSegmentedControl<bool>(
+                    selected: _showAllTripExpenses,
+                    onChanged: (showAll) {
+                      setState(
+                        () => _showAllTripExpenses = showAll,
+                      );
+                    },
+                    options: [
+                      SegmentOption(
+                        value: false,
+                        label: 'Relevant (${statement.includedExpenseCount})',
+                      ),
+                      SegmentOption(
+                        value: true,
+                        label: 'All trip (${statement.tripExpenseCount})',
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: AppRadii.lgBorder,
+                    border: Border.all(
+                      color: palette.hairline,
+                      width: 1,
+                    ),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: const BorderRadius.all(
+                      Radius.circular(AppRadii.lg - 1),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (displayedLines.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.all(
+                              AppSpacing.lg,
+                            ),
+                            child: Text(
+                              'No expenses involving ${activePerson.name}. Switch to "All trip" to view other expenses.',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: palette.inkSecondary,
+                              ),
+                            ),
+                          )
+                        else
+                          for (var i = 0; i < displayedLines.length; i++) ...[
+                            MemberExpenseLedgerItem(
+                              line: displayedLines[i],
+                              currencyCode: widget.space.currencyCode,
+                              peopleById: resolvedPeople,
+                              statement: statement,
+                              selfPersonId: widget.selfPersonId,
+                              trimZeroDecimals: widget.trimZeroDecimals,
+                            ),
+                            if (i < displayedLines.length - 1)
+                              Divider(
+                                height: 1,
+                                indent: AppSpacing.lg,
+                                endIndent: AppSpacing.lg,
+                                color: palette.hairline,
+                              ),
+                          ],
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.lg,
+                            vertical: AppSpacing.md,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.surfaceRaised,
+                            border: Border(
+                              top: BorderSide(
+                                color: palette.hairline,
+                                width: 1,
+                              ),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.functions_rounded,
+                                size: 16,
+                                color: palette.inkMuted,
+                              ),
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(
+                                child: Text(
+                                  'Paid ${_fmt(statement.memberPaidMinor)} − Share ${_fmt(statement.memberShareMinor)} = ${_signedFmt(statement.memberPaidMinor - statement.memberShareMinor)}',
+                                  style:
+                                      theme.textTheme.labelMedium?.tabular.copyWith(
+                                    color: palette.inkPrimary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+          if (statement.memberSettlements.isNotEmpty) ...[
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(top: AppSpacing.sm),
+                child: LedgerSectionHeader(
+                  title:
+                      'Recorded settlements (${statement.memberSettlements.length})',
+                ),
+              ),
+            ),
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: _RecordedSettlementsCard(
+                  settlements: statement.memberSettlements,
+                  activePerson: activePerson,
+                  peopleById: resolvedPeople,
+                  selfPersonId: widget.selfPersonId,
+                  formatAmount: _fmt,
+                ),
+              ),
+            ),
+          ],
+        ],
+        const SliverToBoxAdapter(
+          child: SizedBox(height: AppSpacing.xxl),
+        ),
+      ],
+    );
+  }
+}
+
+/// Full, reconciled visual settlement statement for a single member inside a
+/// [Space], with interactive member switching, expense filtering, and PNG /
+/// text sharing.
+class MemberStatementPage extends StatefulWidget {
+  final Space space;
+  final Person person;
+  final Map<String, Person> peopleById;
+  final List<Person> members;
+  final Map<String, Category> categoriesById;
+  final TransactionRepository transactionRepo;
+  final SettlementRepository settlementRepo;
+  final String selfPersonId;
+  final bool trimZeroDecimals;
+
+  final Future<Uint8List> Function()? renderPngOverride;
+  final Future<List<Uint8List>> Function()? renderPngPagesOverride;
+  final Future<void> Function(
+    Uint8List bytes,
+    String fileName,
+    String caption,
+    String subject,
+  )? shareImageOverride;
+  final Future<void> Function(
+    List<({Uint8List bytes, String fileName})> pages,
+    String caption,
+    String subject,
+  )? shareImagesOverride;
+  final Future<void> Function(String text, String subject)? shareTextOverride;
+  final Future<void> Function(String text)? copyTextOverride;
+
+  const MemberStatementPage({
+    super.key,
+    required this.space,
+    required this.person,
+    required this.peopleById,
+    this.members = const [],
+    this.categoriesById = const {},
+    required this.transactionRepo,
+    required this.settlementRepo,
+    this.selfPersonId = seed.selfPersonId,
+    this.trimZeroDecimals = true,
+    this.renderPngOverride,
+    this.renderPngPagesOverride,
+    this.shareImageOverride,
+    this.shareImagesOverride,
+    this.shareTextOverride,
+    this.copyTextOverride,
+  });
+
+  @override
+  State<MemberStatementPage> createState() => _MemberStatementPageState();
+}
+
+class _MemberStatementPageState extends State<MemberStatementPage> {
+  late Person _activePerson;
+  MemberStatement? _statement;
+  late Map<String, Person> _peopleById;
+  bool _hasError = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _activePerson = widget.person;
+    _peopleById = widget.peopleById;
+  }
+
+  @override
+  void didUpdateWidget(covariant MemberStatementPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final spaceChanged = oldWidget.space.id != widget.space.id;
+    if (spaceChanged || oldWidget.person.id != widget.person.id) {
+      _activePerson = widget.person;
+    }
+    if (spaceChanged ||
+        oldWidget.transactionRepo != widget.transactionRepo ||
+        oldWidget.settlementRepo != widget.settlementRepo) {
+      _statement = null;
+      _hasError = false;
+    }
+  }
+
+  Future<void> _openShareSheet(
+    MemberStatement statement,
+    Map<String, Person> peopleById,
+  ) {
+    unawaited(AppHaptics.selection());
+    return showShareMemberStatementSheet(
+      context,
+      statement: statement,
+      peopleById: peopleById,
+      selfPersonId: widget.selfPersonId,
+      trimZeroDecimals: widget.trimZeroDecimals,
+      renderPngOverride: widget.renderPngOverride,
+      renderPngPagesOverride: widget.renderPngPagesOverride,
+      shareImageOverride: widget.shareImageOverride,
+      shareImagesOverride: widget.shareImagesOverride,
+      shareTextOverride: widget.shareTextOverride,
+      copyTextOverride: widget.copyTextOverride,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+    final statement = _statement;
 
     return Scaffold(
       appBar: AppBar(
@@ -285,9 +808,9 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
-              isDefaultSelfName(activePerson.name)
+              isDefaultSelfName(_activePerson.name)
                   ? 'Your statement'
-                  : "${activePerson.name}'s statement",
+                  : "${_activePerson.name}'s statement",
               style: theme.textTheme.titleMedium,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -307,308 +830,41 @@ class _MemberStatementPageState extends State<MemberStatementPage> {
             key: const Key('statement_appbar_share_button'),
             tooltip: 'Share statement',
             icon: const Icon(Icons.ios_share_rounded),
-            onPressed: statement == null
+            onPressed: (_hasError || statement == null)
                 ? null
-                : () => unawaited(_openShareSheet(statement, resolvedPeople)),
+                : () => unawaited(_openShareSheet(statement, _peopleById)),
           ),
         ],
       ),
-      body: _error != null
-          ? ErrorRecoveryView(
-              title: 'Could not load statement',
-              message: 'Try again in a moment.',
-              onRetry: _retry,
-            )
-          : statement == null
-              ? Center(
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2.5,
-                    color: palette.accent,
-                  ),
-                )
-              : CustomScrollView(
-                  slivers: [
-                    if (participants.length > 1)
-                      SliverPadding(
-                        padding: const EdgeInsets.only(
-                          top: AppSpacing.md,
-                          bottom: AppSpacing.xs,
-                        ),
-                        sliver: SliverToBoxAdapter(
-                          child: _MemberSwitcherStrip(
-                            participants: participants,
-                            activeMemberId: activePerson.id,
-                            selfPersonId: widget.selfPersonId,
-                            onSelect: (personId) {
-                              if (personId == _activeMemberId) return;
-                              unawaited(AppHaptics.selection());
-                              setState(() {
-                                _activeMemberId = personId;
-                                _showAllTripExpenses = false;
-                              });
-                            },
-                          ),
-                        ),
-                      ),
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(
-                        AppSpacing.lg,
-                        AppSpacing.md,
-                        AppSpacing.lg,
-                        0,
-                      ),
-                      sliver: SliverToBoxAdapter(
-                        child: MemberSettlementHeroCard(
-                          statement: statement,
-                          trimZeroDecimals: widget.trimZeroDecimals,
-                        ),
-                      ),
-                    ),
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(
-                        AppSpacing.lg,
-                        AppSpacing.md,
-                        AppSpacing.lg,
-                        AppSpacing.sm,
-                      ),
-                      sliver: SliverToBoxAdapter(
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            key: const Key('statement_primary_share_button'),
-                            onPressed: () => unawaited(
-                              _openShareSheet(statement, resolvedPeople),
-                            ),
-                            icon: const Icon(Icons.share_rounded, size: 18),
-                            label: Text(
-                              isDefaultSelfName(activePerson.name)
-                                  ? 'Share your statement'
-                                  : "Share ${activePerson.name}'s statement",
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (statement.tripExpenseCount == 0 &&
-                        statement.memberSettlements.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: EmptyStateView(
-                          icon: Icons.receipt_long_outlined,
-                          title: 'No trip expenses yet',
-                          message: isDefaultSelfName(activePerson.name)
-                              ? 'Add expenses to see your reconciled statement.'
-                              : "Add expenses to see ${activePerson.name}'s reconciled statement.",
-                        ),
-                      )
-                    else ...[
-                      SliverPadding(
-                        padding: const EdgeInsets.fromLTRB(
-                          AppSpacing.lg,
-                          AppSpacing.sm,
-                          AppSpacing.lg,
-                          0,
-                        ),
-                        sliver: SliverToBoxAdapter(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              BalanceWaterfallCard(
-                                statement: statement,
-                                trimZeroDecimals: widget.trimZeroDecimals,
-                              ),
-                              const SizedBox(height: AppSpacing.md),
-                              TripPaidVsShareCard(
-                                statement: statement,
-                                trimZeroDecimals: widget.trimZeroDecimals,
-                              ),
-                              const SizedBox(height: AppSpacing.md),
-                              MemberShareCompositionCard(
-                                statement: statement,
-                                trimZeroDecimals: widget.trimZeroDecimals,
-                              ),
-                              if (showSimplificationCard) ...[
-                                const SizedBox(height: AppSpacing.md),
-                                _SimplificationExplainerCard(
-                                  statement: statement,
-                                  formatAmount: _fmt,
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (statement.tripExpenseCount > 0) ...[
-                        const SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.only(top: AppSpacing.sm),
-                            child: LedgerSectionHeader(
-                              title: 'Expense breakdown',
-                            ),
-                          ),
-                        ),
-                        if (statement.excludedExpenseCount > 0)
-                          SliverPadding(
-                            padding: const EdgeInsets.fromLTRB(
-                              AppSpacing.lg,
-                              0,
-                              AppSpacing.lg,
-                              AppSpacing.md,
-                            ),
-                            sliver: SliverToBoxAdapter(
-                              child: SlidingSegmentedControl<bool>(
-                                selected: _showAllTripExpenses,
-                                onChanged: (showAll) {
-                                  setState(
-                                    () => _showAllTripExpenses = showAll,
-                                  );
-                                },
-                                options: [
-                                  SegmentOption(
-                                    value: false,
-                                    label:
-                                        'Relevant (${statement.includedExpenseCount})',
-                                  ),
-                                  SegmentOption(
-                                    value: true,
-                                    label:
-                                        'All trip (${statement.tripExpenseCount})',
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        SliverPadding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.lg,
-                          ),
-                          sliver: SliverToBoxAdapter(
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: palette.surface,
-                                borderRadius: AppRadii.lgBorder,
-                                border: Border.all(
-                                  color: palette.hairline,
-                                  width: 1,
-                                ),
-                              ),
-                              child: ClipRRect(
-                                borderRadius: const BorderRadius.all(
-                                  Radius.circular(AppRadii.lg - 1),
-                                ),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    if (displayedLines.isEmpty)
-                                      Padding(
-                                        padding: const EdgeInsets.all(
-                                          AppSpacing.lg,
-                                        ),
-                                        child: Text(
-                                          'No expenses involving ${activePerson.name}. Switch to "All trip" to view other expenses.',
-                                          style: theme.textTheme.bodySmall
-                                              ?.copyWith(
-                                            color: palette.inkSecondary,
-                                          ),
-                                        ),
-                                      )
-                                    else
-                                      for (var i = 0;
-                                          i < displayedLines.length;
-                                          i++) ...[
-                                        MemberExpenseLedgerItem(
-                                          line: displayedLines[i],
-                                          currencyCode:
-                                              widget.space.currencyCode,
-                                          peopleById: resolvedPeople,
-                                          statement: statement,
-                                          trimZeroDecimals:
-                                              widget.trimZeroDecimals,
-                                        ),
-                                        if (i < displayedLines.length - 1)
-                                          Divider(
-                                            height: 1,
-                                            indent: AppSpacing.lg,
-                                            endIndent: AppSpacing.lg,
-                                            color: palette.hairline,
-                                          ),
-                                      ],
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: AppSpacing.lg,
-                                        vertical: AppSpacing.md,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: palette.surfaceRaised,
-                                        border: Border(
-                                          top: BorderSide(
-                                            color: palette.hairline,
-                                            width: 1,
-                                          ),
-                                        ),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            Icons.functions_rounded,
-                                            size: 16,
-                                            color: palette.inkMuted,
-                                          ),
-                                          const SizedBox(width: AppSpacing.sm),
-                                          Expanded(
-                                            child: Text(
-                                              'Paid ${_fmt(statement.memberPaidMinor)} − Share ${_fmt(statement.memberShareMinor)} = ${_signedFmt(statement.memberPaidMinor - statement.memberShareMinor)}',
-                                              style: theme.textTheme.labelMedium
-                                                  ?.tabular
-                                                  .copyWith(
-                                                color: palette.inkPrimary,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (statement.memberSettlements.isNotEmpty) ...[
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.only(top: AppSpacing.sm),
-                            child: LedgerSectionHeader(
-                              title:
-                                  'Recorded settlements (${statement.memberSettlements.length})',
-                            ),
-                          ),
-                        ),
-                        SliverPadding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.lg,
-                          ),
-                          sliver: SliverToBoxAdapter(
-                            child: _RecordedSettlementsCard(
-                              settlements: statement.memberSettlements,
-                              activePerson: activePerson,
-                              peopleById: resolvedPeople,
-                              selfPersonId: widget.selfPersonId,
-                              formatAmount: _fmt,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                    const SliverToBoxAdapter(
-                      child: SizedBox(height: AppSpacing.xxl),
-                    ),
-                  ],
-                ),
+      body: MemberStatementView(
+        space: widget.space,
+        initialPerson: widget.person,
+        peopleById: widget.peopleById,
+        members: widget.members,
+        categoriesById: widget.categoriesById,
+        transactionRepo: widget.transactionRepo,
+        settlementRepo: widget.settlementRepo,
+        selfPersonId: widget.selfPersonId,
+        trimZeroDecimals: widget.trimZeroDecimals,
+        renderPngOverride: widget.renderPngOverride,
+        renderPngPagesOverride: widget.renderPngPagesOverride,
+        shareImageOverride: widget.shareImageOverride,
+        shareImagesOverride: widget.shareImagesOverride,
+        shareTextOverride: widget.shareTextOverride,
+        copyTextOverride: widget.copyTextOverride,
+        onActivePersonChanged: (person) {
+          if (!mounted) return;
+          setState(() => _activePerson = person);
+        },
+        onStatementStateChanged: (nextStatement, nextPeople, nextHasError) {
+          if (!mounted) return;
+          setState(() {
+            _statement = nextStatement;
+            _peopleById = nextPeople;
+            _hasError = nextHasError;
+          });
+        },
+      ),
     );
   }
 }
@@ -750,7 +1006,9 @@ class _SimplificationExplainerCard extends StatelessWidget {
                 const SizedBox(width: AppSpacing.sm + 2),
                 Expanded(
                   child: Text(
-                    'Why one simplified payment?',
+                    statement.finalTransfers.length == 1
+                        ? 'Why one simplified payment?'
+                        : 'How are payments simplified?',
                     style: theme.textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),

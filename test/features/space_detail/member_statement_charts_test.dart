@@ -695,5 +695,183 @@ void main() {
       expect(find.text('Where your share went'), findsOneWidget);
       expect(find.text('Itemized expenses'), findsOneWidget);
     });
+
+    testWidgets('uses Organizer instead of default You when exporting',
+        (tester) async {
+      final defaultSelf = makePerson(
+        selfPersonId,
+        'You',
+        upiId: 'me@upi',
+        isSelf: true,
+      );
+      final localPeople = {
+        defaultSelf.id: defaultSelf,
+        rahul.id: rahul,
+      };
+      final txs = [
+        makeTx(
+          id: 'tx_you_owes',
+          title: 'Cab Ride',
+          amountMinor: 100000,
+          splitMode: SplitMode.equal,
+          paid: {rahul.id: 100000},
+          shares: {defaultSelf.id: 50000, rahul.id: 50000},
+        ),
+      ];
+      final settlements = [
+        Settlement(
+          id: 's_partial',
+          spaceId: tripSpace.id,
+          fromPersonId: defaultSelf.id,
+          toPersonId: rahul.id,
+          amountMinor: 20000,
+          paymentMethod: PaymentMethod.upi,
+          settledAtMs: day2Ms,
+          sync: sync,
+        ),
+      ];
+      final details = buildBalanceDetails(txs, settlements);
+      final balanceMap = {
+        for (final b in details.balances) b.personId: b.netMinor,
+      };
+      final statement = computeMemberStatement(
+        space: tripSpace,
+        member: defaultSelf,
+        transactions: txs,
+        balanceDetails: details,
+        peopleById: localPeople,
+        spaceMembers: [defaultSelf, rahul],
+        simplifiedTransfers: SettlementEngine.simplify(balanceMap),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Center(
+                child: MemberStatementExportCard(
+                  statement: statement,
+                  peopleById: localPeople,
+                  width: 420,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Organizer pays Rahul'), findsOneWidget);
+      expect(find.text('Organizer paid 0%'), findsOneWidget);
+      expect(find.text('Organizer paid Rahul'), findsOneWidget);
+      expect(find.text('You pays Rahul'), findsNothing);
+      expect(find.text('You paid Rahul'), findsNothing);
+    });
+
+    testWidgets('supports paginated summary and continuation pages',
+        (tester) async {
+      final settlements = [
+        Settlement(
+          id: 'set_paged',
+          spaceId: tripSpace.id,
+          fromPersonId: priya.id,
+          toPersonId: anish.id,
+          amountMinor: 50000,
+          paymentMethod: PaymentMethod.upi,
+          settledAtMs: day2Ms,
+          sync: sync,
+        ),
+      ];
+      final txs = [
+        for (var i = 0; i < 4; i++)
+          makeTx(
+            id: 'tx_p_$i',
+            title: 'Paged Expense $i',
+            amountMinor: 40000,
+            splitMode: SplitMode.equal,
+            categoryId: catFood.id,
+            occurredAtMs: day1Ms + i * 1000,
+            paid: {anish.id: 40000},
+            shares: {anish.id: 20000, priya.id: 20000},
+          ),
+      ];
+      final statement = buildRichStatement(
+        priya,
+        settlements: settlements,
+        overrideTxs: txs,
+      );
+      final page1Lines = statement.includedExpenseLines.sublist(0, 2);
+      final page2Lines = statement.includedExpenseLines.sublist(2, 4);
+
+      // Page 1: summary + slice 1, no reconciliation bar or settlements.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Center(
+                child: MemberStatementExportCard(
+                  statement: statement,
+                  peopleById: peopleById,
+                  includeSummarySections: true,
+                  expenseLinesOverride: page1Lines,
+                  includeReconciliationAndSettlements: false,
+                  pageNumber: 1,
+                  totalPages: 2,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Page 1 of 2'), findsOneWidget);
+      expect(find.text('Balance bridge'), findsOneWidget);
+      expect(find.text('Paged Expense 3'), findsOneWidget);
+      expect(find.text('Paged Expense 2'), findsOneWidget);
+      expect(find.text('Paged Expense 1'), findsNothing);
+      expect(find.text('Recorded settlements'), findsNothing);
+      expect(find.textContaining('Continued on page 2'), findsOneWidget);
+
+      // Page 2: compact continuation header + slice 2 + reconciliation & settlements.
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Center(
+                child: MemberStatementExportCard(
+                  statement: statement,
+                  peopleById: peopleById,
+                  includeSummarySections: false,
+                  expenseLinesOverride: page2Lines,
+                  includeReconciliationAndSettlements: true,
+                  pageNumber: 2,
+                  totalPages: 2,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Page 2 of 2'), findsOneWidget);
+      expect(find.text("Goa Trip · Priya's expenses (cont.)"), findsOneWidget);
+      expect(find.text('Balance bridge'), findsNothing);
+      expect(find.text('Paged Expense 1'), findsOneWidget);
+      expect(find.text('Paged Expense 0'), findsOneWidget);
+      expect(find.text('Paged Expense 3'), findsNothing);
+      expect(find.text('Recorded settlements'), findsOneWidget);
+      expect(
+        find.text('Generated with Collections · All totals verified · Page 2 of 2'),
+        findsOneWidget,
+      );
+    });
   });
 }

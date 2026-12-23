@@ -6,14 +6,37 @@ import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/settlement_repository.dart';
 import 'package:collections/features/common/date_labels.dart';
 import 'package:collections/features/common/enum_labels.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:equatable/equatable.dart';
 
 import 'expense_comparison.dart';
 
 const String uncategorizedStatementKey = '__uncategorized__';
+const String defaultExportSenderLabel = 'Organizer';
 const String _uncategorizedLabel = 'Uncategorized';
 const String _defaultCategoryColorKey = 'slate';
 const String _defaultCategoryIconKey = 'category';
+
+/// Resolves a person's display name for exported reports, substituting
+/// [defaultExportSenderLabel] (`'Organizer'`) when the self user has not set
+/// a custom name yet so shared statements never read `"You pays Rahul"`.
+String resolveExportPersonName(
+  String personId, {
+  required Map<String, Person> peopleById,
+  String selfPersonId = seed.selfPersonId,
+  Person? fallbackPerson,
+}) {
+  final resolved = resolvePersonDisplayName(
+    personId,
+    peopleById: peopleById,
+    selfPersonId: selfPersonId,
+    fallbackPerson: fallbackPerson,
+  );
+  if (personId == selfPersonId && isDefaultSelfName(resolved)) {
+    return defaultExportSenderLabel;
+  }
+  return resolved;
+}
 
 /// A single trip expense or IOU evaluated from one target member's perspective.
 class MemberStatementExpenseLine extends Equatable {
@@ -763,20 +786,65 @@ String _formatSigned(int minor, String Function(int) fmt) {
   return fmt(0);
 }
 
+String _resolveExportNameFromStatement(
+  String personId, {
+  required MemberStatement statement,
+  required Map<String, Person> peopleById,
+  required String selfPersonId,
+  String? fallbackLabel,
+}) {
+  if (peopleById.containsKey(personId) || personId == statement.member.id) {
+    return resolveExportPersonName(
+      personId,
+      peopleById: peopleById,
+      selfPersonId: selfPersonId,
+      fallbackPerson: personId == statement.member.id ? statement.member : null,
+    );
+  }
+  var raw = fallbackLabel?.trim() ?? '';
+  if (raw.isEmpty) {
+    for (final peer in statement.peers) {
+      if (peer.personId == personId && peer.name.trim().isNotEmpty) {
+        raw = peer.name.trim();
+        break;
+      }
+    }
+  }
+  if (personId == selfPersonId && isDefaultSelfName(raw)) {
+    return defaultExportSenderLabel;
+  }
+  if (raw.isNotEmpty) return raw;
+  return personId == selfPersonId ? defaultExportSenderLabel : 'Member';
+}
+
 String _formatTransferLine(
   MemberStatementTransfer transfer, {
   required MemberStatement statement,
+  required Map<String, Person> peopleById,
+  required String selfPersonId,
   required String Function(int) fmt,
 }) {
-  final memberName = statement.member.name;
+  final memberName = _resolveExportNameFromStatement(
+    statement.member.id,
+    statement: statement,
+    peopleById: peopleById,
+    selfPersonId: selfPersonId,
+  );
+  final counterpartyName = _resolveExportNameFromStatement(
+    transfer.counterpartyId,
+    statement: statement,
+    peopleById: peopleById,
+    selfPersonId: selfPersonId,
+    fallbackLabel: transfer.counterpartyName,
+  );
   if (transfer.isOutgoing) {
     final upi = _cleanUpi(transfer.counterpartyUpiId);
     final upiSuffix = upi != null ? ' ($upi)' : '';
-    return '$memberName pays ${transfer.counterpartyName} ${fmt(transfer.amountMinor)}$upiSuffix';
+    return '$memberName pays $counterpartyName ${fmt(transfer.amountMinor)}$upiSuffix';
   }
   final memberUpi = _cleanUpi(statement.member.upiId);
   final upiSuffix = memberUpi != null ? ' ($memberUpi)' : '';
-  return '${transfer.counterpartyName} pays $memberName ${fmt(transfer.amountMinor)}$upiSuffix';
+  return '$counterpartyName pays $memberName ${fmt(transfer.amountMinor)}$upiSuffix';
 }
 
 /// Formats a [MemberStatement] as a structured, WhatsApp-ready plain-text
@@ -784,22 +852,23 @@ String _formatTransferLine(
 String formatMemberStatementText(
   MemberStatement statement, {
   required Map<String, Person> peopleById,
+  String selfPersonId = seed.selfPersonId,
   bool trimZeroDecimals = true,
 }) {
   final currency = statement.space.currencyCode;
   String fmt(int minor) =>
       Money(minor, currency).format(trimZeroDecimals: trimZeroDecimals);
 
-  String nameOf(String personId) {
-    if (personId == statement.member.id && statement.member.name.isNotEmpty) {
-      return statement.member.name;
-    }
-    final name = peopleById[personId]?.name;
-    if (name != null && name.isNotEmpty) return name;
-    return 'Member';
-  }
+  String nameOf(String personId, {String? fallbackLabel}) =>
+      _resolveExportNameFromStatement(
+        personId,
+        statement: statement,
+        peopleById: peopleById,
+        selfPersonId: selfPersonId,
+        fallbackLabel: fallbackLabel,
+      );
 
-  final memberName = statement.member.name;
+  final memberName = nameOf(statement.member.id);
   final lines = <String>[
     "${statement.space.title} — $memberName's Expense Statement",
   ];
@@ -826,7 +895,7 @@ String formatMemberStatementText(
     );
     for (final transfer in statement.finalTransfers) {
       lines.add(
-        '- ${_formatTransferLine(transfer, statement: statement, fmt: fmt)}',
+        '- ${_formatTransferLine(transfer, statement: statement, peopleById: peopleById, selfPersonId: selfPersonId, fmt: fmt)}',
       );
     }
   } else if (statement.memberOwes) {
@@ -890,8 +959,9 @@ String formatMemberStatementText(
             : peer.netBalanceMinor < 0
             ? 'owes ${fmt(-peer.netBalanceMinor)}'
             : 'settled';
+    final peerName = nameOf(peer.personId, fallbackLabel: peer.name);
     lines.add(
-      '- ${peer.name}: paid ${fmt(peer.paidMinor)} · share ${fmt(peer.shareMinor)} ($peerStatus)',
+      '- $peerName: paid ${fmt(peer.paidMinor)} · share ${fmt(peer.shareMinor)} ($peerStatus)',
     );
   }
 
@@ -956,13 +1026,20 @@ String formatMemberStatementText(
 /// Formats a concise 2–3 line caption to accompany a shared statement image.
 String formatMemberStatementCaption(
   MemberStatement statement, {
+  Map<String, Person> peopleById = const {},
+  String selfPersonId = seed.selfPersonId,
   bool trimZeroDecimals = true,
 }) {
   final currency = statement.space.currencyCode;
   String fmt(int minor) =>
       Money(minor, currency).format(trimZeroDecimals: trimZeroDecimals);
 
-  final memberName = statement.member.name;
+  final memberName = _resolveExportNameFromStatement(
+    statement.member.id,
+    statement: statement,
+    peopleById: peopleById,
+    selfPersonId: selfPersonId,
+  );
   final status =
       statement.memberOwes
           ? 'Owes ${fmt(-statement.netBalanceMinor)}'
@@ -981,6 +1058,8 @@ String formatMemberStatementCaption(
     final first = _formatTransferLine(
       statement.finalTransfers.first,
       statement: statement,
+      peopleById: peopleById,
+      selfPersonId: selfPersonId,
       fmt: fmt,
     );
     final extraCount = statement.finalTransfers.length - 1;

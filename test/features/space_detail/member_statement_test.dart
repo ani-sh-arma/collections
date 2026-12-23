@@ -845,4 +845,109 @@ void main() {
       expect(() => stmt.memberSettlements.clear(), throwsUnsupportedError);
     });
   });
+
+  group('default self name disambiguation for exports', () {
+    test('resolveExportPersonName maps default self names to Organizer', () {
+      final defaultSelf = makePerson(selfPersonId, 'You', isSelf: true);
+      final map = {
+        defaultSelf.id: defaultSelf,
+        rahul.id: rahul,
+      };
+
+      expect(
+        resolveExportPersonName(selfPersonId, peopleById: map),
+        defaultExportSenderLabel,
+      );
+      expect(
+        resolveExportPersonName(
+          selfPersonId,
+          peopleById: {
+            selfPersonId: makePerson(selfPersonId, '   ', isSelf: true),
+          },
+        ),
+        defaultExportSenderLabel,
+      );
+      expect(
+        resolveExportPersonName(rahul.id, peopleById: map),
+        'Rahul',
+      );
+      expect(
+        resolveExportPersonName(
+          selfPersonId,
+          peopleById: {selfPersonId: anish},
+        ),
+        'Anish',
+      );
+    });
+
+    test('text and caption replace default You with Organizer in both directions', () {
+      final defaultSelf = makePerson(
+        selfPersonId,
+        'You',
+        upiId: 'me@upi',
+        isSelf: true,
+      );
+      final localPeople = {
+        defaultSelf.id: defaultSelf,
+        rahul.id: rahul,
+      };
+      final txs = [
+        makeTx(
+          id: 'tx_default_self',
+          title: 'Dinner',
+          amountMinor: 100000,
+          splitMode: SplitMode.equal,
+          paid: {rahul.id: 100000},
+          shares: {defaultSelf.id: 50000, rahul.id: 50000},
+        ),
+      ];
+      final details = buildBalanceDetails(txs);
+
+      final selfStmt = computeMemberStatement(
+        space: tripSpace,
+        member: defaultSelf,
+        transactions: txs,
+        balanceDetails: details,
+        peopleById: localPeople,
+        spaceMembers: [defaultSelf, rahul],
+      );
+      final selfText = formatMemberStatementText(
+        selfStmt,
+        peopleById: localPeople,
+      );
+      final selfCaption = formatMemberStatementCaption(
+        selfStmt,
+        peopleById: localPeople,
+      );
+      expect(selfText, contains('Organizer pays Rahul ₹500'));
+      expect(selfText, contains("Organizer's Expense Statement"));
+      expect(selfText, contains("Organizer's share of expenses"));
+      expect(selfText, isNot(contains('You pays')));
+      expect(selfText, isNot(contains("You's")));
+      expect(selfCaption, contains('Organizer pays Rahul ₹500'));
+      expect(selfCaption, isNot(contains('You pays')));
+
+      final rahulStmt = computeMemberStatement(
+        space: tripSpace,
+        member: rahul,
+        transactions: txs,
+        balanceDetails: details,
+        peopleById: localPeople,
+        spaceMembers: [defaultSelf, rahul],
+      );
+      final rahulText = formatMemberStatementText(
+        rahulStmt,
+        peopleById: localPeople,
+      );
+      final rahulCaption = formatMemberStatementCaption(
+        rahulStmt,
+        peopleById: localPeople,
+      );
+      expect(rahulText, contains('Organizer pays Rahul ₹500'));
+      expect(rahulText, contains('- Organizer: paid ₹0 · share ₹500'));
+      expect(rahulText, isNot(contains('You pays')));
+      expect(rahulCaption, contains('Organizer pays Rahul ₹500'));
+      expect(rahulCaption, isNot(contains('You pays')));
+    });
+  });
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:collections/core/database/seed.dart' as seed show selfPersonId;
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/utils/share_file_utils.dart';
 import 'package:collections/design/design.dart';
@@ -13,21 +14,14 @@ import 'package:flutter/services.dart';
 import 'member_statement.dart';
 import 'member_statement_charts.dart';
 
-/// Renders [MemberStatementExportCard] off-screen via an [OverlayEntry] and
-/// encodes it as a crisp PNG byte array safe for GPU texture height limits.
-Future<Uint8List> captureMemberStatementPng(
-  BuildContext context, {
-  required MemberStatement statement,
-  required Map<String, Person> peopleById,
-  bool trimZeroDecimals = true,
-  double logicalWidth = 420,
-  double maxPixelRatio = 2.5,
-  double maxTextureHeightPx = 10000,
+Future<Uint8List> _captureExportCardPng({
+  required OverlayState overlay,
+  required MediaQueryData mediaQuery,
+  required MemberStatementExportCard card,
+  required double maxPixelRatio,
+  required double maxTextureHeightPx,
 }) async {
-  final overlay = Overlay.of(context, rootOverlay: true);
-  final mediaQuery = MediaQuery.of(context);
   final boundaryKey = GlobalKey();
-
   final entry = OverlayEntry(
     builder: (_) => Positioned(
       left: -10000,
@@ -37,12 +31,7 @@ Future<Uint8List> captureMemberStatementPng(
           data: mediaQuery.copyWith(textScaler: TextScaler.noScaling),
           child: RepaintBoundary(
             key: boundaryKey,
-            child: MemberStatementExportCard(
-              statement: statement,
-              peopleById: peopleById,
-              trimZeroDecimals: trimZeroDecimals,
-              width: logicalWidth,
-            ),
+            child: card,
           ),
         ),
       ),
@@ -68,7 +57,7 @@ Future<Uint8List> captureMemberStatementPng(
     final logicalHeight = renderObject.size.height;
     var safeRatio = maxPixelRatio;
     if (logicalHeight > 0 && logicalHeight * safeRatio > maxTextureHeightPx) {
-      safeRatio = math.max(0.5, maxTextureHeightPx / logicalHeight);
+      safeRatio = (maxTextureHeightPx / logicalHeight).clamp(0.1, maxPixelRatio);
     }
 
     final image = await renderObject.toImage(pixelRatio: safeRatio);
@@ -87,13 +76,117 @@ Future<Uint8List> captureMemberStatementPng(
   }
 }
 
+/// Renders [statement] off-screen as one or more paginated PNG images, keeping
+/// every rasterized page strictly within [maxTextureHeightPx].
+///
+/// Statements with `<= firstPageMaxExpenses` included expenses produce a single
+/// page; longer statements place summary charts + the first batch of expenses
+/// on page 1 and paginate the remainder across continuation pages with the
+/// reconciliation footer and recorded settlements on the final page.
+Future<List<Uint8List>> captureMemberStatementPngPages(
+  BuildContext context, {
+  required MemberStatement statement,
+  required Map<String, Person> peopleById,
+  String selfPersonId = seed.selfPersonId,
+  bool trimZeroDecimals = true,
+  double logicalWidth = 420,
+  double maxPixelRatio = 2.5,
+  double maxTextureHeightPx = 10000,
+  int firstPageMaxExpenses = 30,
+  int continuationPageMaxExpenses = 45,
+}) async {
+  final overlay = Overlay.of(context, rootOverlay: true);
+  final mediaQuery = MediaQuery.of(context);
+  final allLines = statement.includedExpenseLines;
+  final firstLimit = math.max(1, firstPageMaxExpenses);
+  final contLimit = math.max(1, continuationPageMaxExpenses);
+
+  final slices = <List<MemberStatementExpenseLine>>[];
+  if (allLines.length <= firstLimit) {
+    slices.add(allLines);
+  } else {
+    slices.add(allLines.sublist(0, firstLimit));
+    var offset = firstLimit;
+    while (offset < allLines.length) {
+      final end = math.min(offset + contLimit, allLines.length);
+      slices.add(allLines.sublist(offset, end));
+      offset = end;
+    }
+  }
+
+  final totalPages = slices.length;
+  final pages = <Uint8List>[];
+  for (var i = 0; i < totalPages; i++) {
+    final isFirst = i == 0;
+    final isLast = i == totalPages - 1;
+    final card = MemberStatementExportCard(
+      statement: statement,
+      peopleById: peopleById,
+      selfPersonId: selfPersonId,
+      trimZeroDecimals: trimZeroDecimals,
+      width: logicalWidth,
+      includeSummarySections: isFirst,
+      expenseLinesOverride: totalPages == 1 ? null : slices[i],
+      includeReconciliationAndSettlements: isLast,
+      pageNumber: i + 1,
+      totalPages: totalPages,
+    );
+    pages.add(
+      await _captureExportCardPng(
+        overlay: overlay,
+        mediaQuery: mediaQuery,
+        card: card,
+        maxPixelRatio: maxPixelRatio,
+        maxTextureHeightPx: maxTextureHeightPx,
+      ),
+    );
+  }
+  return pages;
+}
+
+/// Renders [MemberStatementExportCard] off-screen via an [OverlayEntry] and
+/// encodes it as a crisp PNG byte array safe for GPU texture height limits.
+Future<Uint8List> captureMemberStatementPng(
+  BuildContext context, {
+  required MemberStatement statement,
+  required Map<String, Person> peopleById,
+  String selfPersonId = seed.selfPersonId,
+  bool trimZeroDecimals = true,
+  double logicalWidth = 420,
+  double maxPixelRatio = 2.5,
+  double maxTextureHeightPx = 10000,
+}) async {
+  final overlay = Overlay.of(context, rootOverlay: true);
+  final mediaQuery = MediaQuery.of(context);
+  return _captureExportCardPng(
+    overlay: overlay,
+    mediaQuery: mediaQuery,
+    card: MemberStatementExportCard(
+      statement: statement,
+      peopleById: peopleById,
+      selfPersonId: selfPersonId,
+      trimZeroDecimals: trimZeroDecimals,
+      width: logicalWidth,
+    ),
+    maxPixelRatio: maxPixelRatio,
+    maxTextureHeightPx: maxTextureHeightPx,
+  );
+}
+
 /// Builds a filesystem-safe PNG filename for a member's statement report.
-String buildMemberStatementFileName(MemberStatement statement) {
+String buildMemberStatementFileName(
+  MemberStatement statement, {
+  int? pageNumber,
+  int? totalPages,
+}) {
   final tripSlug = sanitizeFileSlug(statement.space.title, fallback: 'trip');
   final memberSlug = sanitizeFileSlug(
     statement.member.name,
     fallback: 'member',
   );
+  if (pageNumber != null && totalPages != null && totalPages > 1) {
+    return '${tripSlug}_${memberSlug}_statement_p${pageNumber}_of_$totalPages.png';
+  }
   return '${tripSlug}_${memberSlug}_statement.png';
 }
 
@@ -112,14 +205,21 @@ Future<void> showShareMemberStatementSheet(
   BuildContext context, {
   required MemberStatement statement,
   required Map<String, Person> peopleById,
+  String selfPersonId = seed.selfPersonId,
   bool trimZeroDecimals = true,
   Future<Uint8List> Function()? renderPngOverride,
+  Future<List<Uint8List>> Function()? renderPngPagesOverride,
   Future<void> Function(
     Uint8List bytes,
     String fileName,
     String caption,
     String subject,
   )? shareImageOverride,
+  Future<void> Function(
+    List<({Uint8List bytes, String fileName})> pages,
+    String caption,
+    String subject,
+  )? shareImagesOverride,
   Future<void> Function(String text, String subject)? shareTextOverride,
   Future<void> Function(String text)? copyTextOverride,
 }) {
@@ -133,11 +233,14 @@ Future<void> showShareMemberStatementSheet(
     builder: (_) => _ShareMemberStatementSheet(
       statement: statement,
       peopleById: peopleById,
+      selfPersonId: selfPersonId,
       trimZeroDecimals: trimZeroDecimals,
       parentMessenger: parentMessenger,
       fallbackOrigin: fallbackOrigin,
       renderPngOverride: renderPngOverride,
+      renderPngPagesOverride: renderPngPagesOverride,
       shareImageOverride: shareImageOverride,
+      shareImagesOverride: shareImagesOverride,
       shareTextOverride: shareTextOverride,
       copyTextOverride: copyTextOverride,
     ),
@@ -149,27 +252,37 @@ enum _ShareSheetAction { png, text, copy }
 class _ShareMemberStatementSheet extends StatefulWidget {
   final MemberStatement statement;
   final Map<String, Person> peopleById;
+  final String selfPersonId;
   final bool trimZeroDecimals;
   final ScaffoldMessengerState? parentMessenger;
   final Rect? fallbackOrigin;
   final Future<Uint8List> Function()? renderPngOverride;
+  final Future<List<Uint8List>> Function()? renderPngPagesOverride;
   final Future<void> Function(
     Uint8List bytes,
     String fileName,
     String caption,
     String subject,
   )? shareImageOverride;
+  final Future<void> Function(
+    List<({Uint8List bytes, String fileName})> pages,
+    String caption,
+    String subject,
+  )? shareImagesOverride;
   final Future<void> Function(String text, String subject)? shareTextOverride;
   final Future<void> Function(String text)? copyTextOverride;
 
   const _ShareMemberStatementSheet({
     required this.statement,
     required this.peopleById,
+    required this.selfPersonId,
     required this.trimZeroDecimals,
     this.parentMessenger,
     this.fallbackOrigin,
     this.renderPngOverride,
+    this.renderPngPagesOverride,
     this.shareImageOverride,
+    this.shareImagesOverride,
     this.shareTextOverride,
     this.copyTextOverride,
   });
@@ -185,6 +298,18 @@ class _ShareMemberStatementSheetState
   String? _errorMessage;
 
   bool get _isBusy => _activeAction != null;
+
+  bool get _hasDefaultSelfName {
+    if (widget.peopleById.containsKey(widget.selfPersonId)) {
+      return isDefaultSelfName(widget.peopleById[widget.selfPersonId]?.name);
+    }
+    if (widget.statement.member.id == widget.selfPersonId) {
+      return isDefaultSelfName(widget.statement.member.name);
+    }
+    return widget.statement.peers.any(
+      (p) => p.personId == widget.selfPersonId && isDefaultSelfName(p.name),
+    );
+  }
 
   String get _subject {
     final title = isDefaultSelfName(widget.statement.member.name)
@@ -202,31 +327,95 @@ class _ShareMemberStatementSheetState
     });
 
     try {
-      final pngBytes = widget.renderPngOverride != null
-          ? await widget.renderPngOverride!()
-          : await captureMemberStatementPng(
-              context,
-              statement: widget.statement,
-              peopleById: widget.peopleById,
-              trimZeroDecimals: widget.trimZeroDecimals,
-            );
-      final fileName = buildMemberStatementFileName(widget.statement);
       final caption = formatMemberStatementCaption(
         widget.statement,
+        peopleById: widget.peopleById,
+        selfPersonId: widget.selfPersonId,
         trimZeroDecimals: widget.trimZeroDecimals,
       );
-      if (widget.shareImageOverride != null) {
-        await widget.shareImageOverride!(pngBytes, fileName, caption, _subject);
+
+      if (widget.renderPngOverride != null) {
+        final pngBytes = await widget.renderPngOverride!();
+        final fileName = buildMemberStatementFileName(widget.statement);
+        if (widget.shareImageOverride != null) {
+          await widget.shareImageOverride!(
+            pngBytes,
+            fileName,
+            caption,
+            _subject,
+          );
+        } else {
+          await shareBinaryFile(
+            bytes: pngBytes,
+            fileName: fileName,
+            mimeType: 'image/png',
+            text: caption,
+            subject: _subject,
+            sharePositionOrigin: origin,
+          );
+        }
       } else {
-        await shareBinaryFile(
-          bytes: pngBytes,
-          fileName: fileName,
-          mimeType: 'image/png',
-          text: caption,
-          subject: _subject,
-          sharePositionOrigin: origin,
-        );
+        final pages = widget.renderPngPagesOverride != null
+            ? await widget.renderPngPagesOverride!()
+            : await captureMemberStatementPngPages(
+                context,
+                statement: widget.statement,
+                peopleById: widget.peopleById,
+                selfPersonId: widget.selfPersonId,
+                trimZeroDecimals: widget.trimZeroDecimals,
+              );
+        if (pages.isEmpty) {
+          throw StateError('No statement pages were rendered.');
+        }
+        final namedPages = [
+          for (var i = 0; i < pages.length; i++)
+            (
+              bytes: pages[i],
+              fileName: buildMemberStatementFileName(
+                widget.statement,
+                pageNumber: i + 1,
+                totalPages: pages.length,
+              ),
+            ),
+        ];
+
+        if (widget.shareImagesOverride != null) {
+          await widget.shareImagesOverride!(namedPages, caption, _subject);
+        } else if (namedPages.length == 1) {
+          if (widget.shareImageOverride != null) {
+            await widget.shareImageOverride!(
+              namedPages.single.bytes,
+              namedPages.single.fileName,
+              caption,
+              _subject,
+            );
+          } else {
+            await shareBinaryFile(
+              bytes: namedPages.single.bytes,
+              fileName: namedPages.single.fileName,
+              mimeType: 'image/png',
+              text: caption,
+              subject: _subject,
+              sharePositionOrigin: origin,
+            );
+          }
+        } else {
+          await shareBinaryFiles(
+            files: [
+              for (final page in namedPages)
+                (
+                  bytes: page.bytes,
+                  fileName: page.fileName,
+                  mimeType: 'image/png',
+                ),
+            ],
+            text: caption,
+            subject: _subject,
+            sharePositionOrigin: origin,
+          );
+        }
       }
+
       if (!mounted) return;
       Navigator.of(context).pop();
     } catch (_) {
@@ -251,6 +440,7 @@ class _ShareMemberStatementSheetState
       final text = formatMemberStatementText(
         widget.statement,
         peopleById: widget.peopleById,
+        selfPersonId: widget.selfPersonId,
         trimZeroDecimals: widget.trimZeroDecimals,
       );
       if (widget.shareTextOverride != null) {
@@ -284,6 +474,7 @@ class _ShareMemberStatementSheetState
       final text = formatMemberStatementText(
         widget.statement,
         peopleById: widget.peopleById,
+        selfPersonId: widget.selfPersonId,
         trimZeroDecimals: widget.trimZeroDecimals,
       );
       if (widget.copyTextOverride != null) {
@@ -319,118 +510,160 @@ class _ShareMemberStatementSheetState
     final theme = Theme.of(context);
     final statement = widget.statement;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.lg,
-        AppSpacing.sm,
-        AppSpacing.lg,
-        AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: palette.inkMuted.withValues(alpha: 0.4),
-                borderRadius: AppRadii.pillBorder,
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          Text(
-            isDefaultSelfName(statement.member.name)
-                ? 'Share your statement'
-                : "Share ${statement.member.name}'s statement",
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            '${statement.space.title} · Reconciled statement',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: palette.inkSecondary,
-            ),
-          ),
-          if (_errorMessage != null) ...[
-            const SizedBox(height: AppSpacing.md),
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.md,
-                vertical: AppSpacing.sm + 2,
-              ),
-              decoration: BoxDecoration(
-                color: palette.outflowSubtle,
-                borderRadius: AppRadii.smBorder,
-                border: Border.all(
-                  color: palette.outflow.withValues(alpha: 0.3),
+    return SingleChildScrollView(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          AppSpacing.sm,
+          AppSpacing.lg,
+          AppSpacing.xl + MediaQuery.paddingOf(context).bottom,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: palette.inkMuted.withValues(alpha: 0.4),
+                  borderRadius: AppRadii.pillBorder,
                 ),
               ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(
-                    Icons.error_outline_rounded,
-                    size: 18,
-                    color: palette.outflow,
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  Expanded(
-                    child: Text(
-                      _errorMessage!,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: palette.outflow,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            Text(
+              isDefaultSelfName(statement.member.name)
+                  ? 'Share your statement'
+                  : "Share ${statement.member.name}'s statement",
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
               ),
             ),
+            const SizedBox(height: 2),
+            Text(
+              '${statement.space.title} · Reconciled statement',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: palette.inkSecondary,
+              ),
+            ),
+            if (_hasDefaultSelfName) ...[
+              const SizedBox(height: AppSpacing.sm + 2),
+              Container(
+                key: const Key('share_statement_default_name_notice'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md,
+                  vertical: AppSpacing.sm,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.accentSubtle,
+                  borderRadius: AppRadii.smBorder,
+                  border: Border.all(
+                    color: palette.accent.withValues(alpha: 0.25),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.info_outline_rounded,
+                        size: 16,
+                        color: palette.accent,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Text(
+                        'Your name is not set yet — exported reports will show '
+                        '"$defaultExportSenderLabel" instead of "You". Set your name in Settings.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: palette.inkSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            if (_errorMessage != null) ...[
+              const SizedBox(height: AppSpacing.md),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md,
+                  vertical: AppSpacing.sm + 2,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.outflowSubtle,
+                  borderRadius: AppRadii.smBorder,
+                  border: Border.all(
+                    color: palette.outflow.withValues(alpha: 0.3),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.error_outline_rounded,
+                      size: 18,
+                      color: palette.outflow,
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Text(
+                        _errorMessage!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: palette.outflow,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const SizedBox(height: AppSpacing.lg),
+            Builder(
+              builder: (rowContext) => _ShareOptionTile(
+                key: const Key('share_statement_png_option'),
+                icon: Icons.image_outlined,
+                title: 'Share visual report (PNG)',
+                subtitle:
+                    'Charts, balance math & complete expense list as a crisp image',
+                badgeLabel: 'Recommended',
+                highlighted: true,
+                isLoading: _activeAction == _ShareSheetAction.png,
+                enabled: !_isBusy,
+                onTap: () => unawaited(_handleSharePng(rowContext)),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm + 2),
+            Builder(
+              builder: (rowContext) => _ShareOptionTile(
+                key: const Key('share_statement_text_option'),
+                icon: Icons.notes_rounded,
+                title: 'Share text breakdown',
+                subtitle:
+                    'WhatsApp-ready plain text with final payment & every expense',
+                isLoading: _activeAction == _ShareSheetAction.text,
+                enabled: !_isBusy,
+                onTap: () => unawaited(_handleShareText(rowContext)),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm + 2),
+            _ShareOptionTile(
+              key: const Key('share_statement_copy_option'),
+              icon: Icons.copy_rounded,
+              title: 'Copy full breakdown',
+              subtitle: 'Copy complete text summary to clipboard',
+              isLoading: _activeAction == _ShareSheetAction.copy,
+              enabled: !_isBusy,
+              onTap: () => unawaited(_handleCopyText()),
+            ),
           ],
-          const SizedBox(height: AppSpacing.lg),
-          Builder(
-            builder: (rowContext) => _ShareOptionTile(
-              key: const Key('share_statement_png_option'),
-              icon: Icons.image_outlined,
-              title: 'Share visual report (PNG)',
-              subtitle:
-                  'Charts, balance math & complete expense list as a crisp image',
-              badgeLabel: 'Recommended',
-              highlighted: true,
-              isLoading: _activeAction == _ShareSheetAction.png,
-              enabled: !_isBusy,
-              onTap: () => unawaited(_handleSharePng(rowContext)),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sm + 2),
-          Builder(
-            builder: (rowContext) => _ShareOptionTile(
-              key: const Key('share_statement_text_option'),
-              icon: Icons.notes_rounded,
-              title: 'Share text breakdown',
-              subtitle:
-                  'WhatsApp-ready plain text with final payment & every expense',
-              isLoading: _activeAction == _ShareSheetAction.text,
-              enabled: !_isBusy,
-              onTap: () => unawaited(_handleShareText(rowContext)),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sm + 2),
-          _ShareOptionTile(
-            key: const Key('share_statement_copy_option'),
-            icon: Icons.copy_rounded,
-            title: 'Copy full breakdown',
-            subtitle: 'Copy complete text summary to clipboard',
-            isLoading: _activeAction == _ShareSheetAction.copy,
-            enabled: !_isBusy,
-            onTap: () => unawaited(_handleCopyText()),
-          ),
-        ],
+        ),
       ),
     );
   }

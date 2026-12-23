@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:collections/core/database/database.dart';
 import 'package:collections/core/database/drift_device_identity_provider.dart';
@@ -9,6 +11,8 @@ import 'package:collections/core/repositories/drift/drift_person_repository.dart
 import 'package:collections/core/repositories/drift/drift_settlement_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
+import 'package:collections/core/repositories/settlement_repository.dart';
+import 'package:collections/core/repositories/transaction_repository.dart';
 import 'package:collections/core/sync/sync_types.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/space_detail/balances/balances.dart';
@@ -17,6 +21,30 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/sqlite_test_helper.dart';
+
+class _ControlledTxRepo implements TransactionRepository {
+  final StreamController<List<TransactionWithDetails>> controller;
+  _ControlledTxRepo(this.controller);
+
+  @override
+  Stream<List<TransactionWithDetails>> watchSpaceTransactions(String spaceId) =>
+      controller.stream;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ControlledSettlementRepo implements SettlementRepository {
+  final StreamController<SpaceBalanceDetails> controller;
+  _ControlledSettlementRepo(this.controller);
+
+  @override
+  Stream<SpaceBalanceDetails> watchSpaceBalanceDetails(String spaceId) =>
+      controller.stream;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   ensureTestSqliteLoaded();
@@ -554,4 +582,388 @@ void main() {
 
     await disposeWidgetTree(tester);
   });
+
+  testWidgets(
+    'keeps error recovery visible and AppBar share disabled when balance stream emits after tx error',
+    (tester) async {
+      await seedRealisticTrip();
+      final initialTxs = await txRepo.watchSpaceTransactions(tripSpace.id).first;
+      final initialDetails =
+          await settlementRepo.watchSpaceBalanceDetails(tripSpace.id).first;
+
+      final txController =
+          StreamController<List<TransactionWithDetails>>.broadcast();
+      final balanceController =
+          StreamController<SpaceBalanceDetails>.broadcast();
+      addTearDown(txController.close);
+      addTearDown(balanceController.close);
+
+      await tester.pumpWidget(
+        wrap(
+          MemberStatementPage(
+            space: tripSpace,
+            person: alice,
+            peopleById: peopleById,
+            members: members,
+            categoriesById: categoriesById,
+            transactionRepo: _ControlledTxRepo(txController),
+            settlementRepo: _ControlledSettlementRepo(balanceController),
+            selfPersonId: selfPersonId,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Emit valid initial data -> content renders and AppBar share is enabled.
+      txController.add(initialTxs);
+      balanceController.add(initialDetails);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(MemberSettlementHeroCard), findsOneWidget);
+      var appBarShare = tester.widget<IconButton>(
+        find.byKey(const Key('statement_appbar_share_button')),
+      );
+      expect(appBarShare.onPressed, isNotNull);
+
+      // Transactions stream fails -> ErrorRecoveryView shown and share disabled.
+      txController.addError(StateError('tx stream failed'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ErrorRecoveryView), findsOneWidget);
+      appBarShare = tester.widget<IconButton>(
+        find.byKey(const Key('statement_appbar_share_button')),
+      );
+      expect(appBarShare.onPressed, isNull);
+
+      // Balance stream emits valid data -> tx error MUST NOT be cleared!
+      balanceController.add(initialDetails);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ErrorRecoveryView), findsOneWidget);
+      appBarShare = tester.widget<IconButton>(
+        find.byKey(const Key('statement_appbar_share_button')),
+      );
+      expect(appBarShare.onPressed, isNull);
+
+      // Transactions stream recovers -> statement returns and share re-enables.
+      txController.add(initialTxs);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ErrorRecoveryView), findsNothing);
+      expect(find.byType(MemberSettlementHeroCard), findsOneWidget);
+      appBarShare = tester.widget<IconButton>(
+        find.byKey(const Key('statement_appbar_share_button')),
+      );
+      expect(appBarShare.onPressed, isNotNull);
+
+      await disposeWidgetTree(tester);
+    },
+  );
+
+  testWidgets(
+    'share bottom sheet scrolls without overflow on short 640x320 landscape viewport',
+    (tester) async {
+      await seedRealisticTrip();
+      final defaultSelf = Person(
+        id: selfPersonId,
+        name: 'You',
+        avatarColorKey: 'indigo',
+        isSelf: true,
+        sync: SyncMetadata.initial(nowMs: nowMs),
+      );
+      final localPeople = {
+        ...peopleById,
+        defaultSelf.id: defaultSelf,
+      };
+
+      final previousSize = tester.view.physicalSize;
+      final previousRatio = tester.view.devicePixelRatio;
+      tester.view.physicalSize = const Size(640, 320);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.physicalSize = previousSize;
+        tester.view.devicePixelRatio = previousRatio;
+      });
+
+      await tester.pumpWidget(
+        wrap(
+          MemberStatementPage(
+            space: tripSpace,
+            person: defaultSelf,
+            peopleById: localPeople,
+            members: [defaultSelf, alice, bob],
+            categoriesById: categoriesById,
+            transactionRepo: txRepo,
+            settlementRepo: settlementRepo,
+            selfPersonId: selfPersonId,
+            renderPngOverride: () async => throw StateError('render failed'),
+          ),
+        ),
+      );
+
+      await pumpUntilFound(tester, find.byKey(const Key('statement_appbar_share_button')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('statement_appbar_share_button')));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const Key('share_statement_default_name_notice')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('share_statement_png_option')), findsOneWidget);
+      expect(find.byKey(const Key('share_statement_text_option')), findsOneWidget);
+      expect(find.byKey(const Key('share_statement_copy_option')), findsOneWidget);
+
+      // Trigger inline error banner on short viewport and ensure still zero overflow.
+      await tester.tap(find.byKey(const Key('share_statement_png_option')));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('Could not generate the image report'), findsOneWidget);
+
+      await disposeWidgetTree(tester);
+    },
+  );
+
+  testWidgets(
+    'simplification card heading says "How are payments simplified?" when 0 final transfers remain',
+    (tester) async {
+      // A->B->C chain: Bob owes Alice ₹1,000 and Charlie owes Bob ₹1,000.
+      // Simplified result: Charlie pays Alice ₹1,000 (Bob has 0 final transfers).
+      await saveTx(
+        id: 'tx_chain_ab',
+        title: 'Hotel',
+        amountMinor: 100000,
+        categoryId: 'cat_stay',
+        occurredAtMs: nowMs + 1000,
+        splitMode: SplitMode.exact,
+        payments: [(personId: alice.id, amountMinor: 100000)],
+        splits: [(personId: bob.id, shareMinor: 100000)],
+      );
+      await saveTx(
+        id: 'tx_chain_bc',
+        title: 'Transport',
+        amountMinor: 100000,
+        categoryId: 'cat_travel',
+        occurredAtMs: nowMs + 2000,
+        splitMode: SplitMode.exact,
+        payments: [(personId: bob.id, amountMinor: 100000)],
+        splits: [(personId: charlie.id, shareMinor: 100000)],
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          MemberStatementPage(
+            space: tripSpace,
+            person: bob,
+            peopleById: peopleById,
+            members: members,
+            categoriesById: categoriesById,
+            transactionRepo: txRepo,
+            settlementRepo: settlementRepo,
+            selfPersonId: selfPersonId,
+          ),
+        ),
+      );
+
+      await pumpUntilFound(tester, find.byType(MemberSettlementHeroCard));
+      await tester.pumpAndSettle();
+
+      await scrollTo(tester, find.text('How are payments simplified?'));
+      expect(find.text('How are payments simplified?'), findsOneWidget);
+      expect(find.text('Why one simplified payment?'), findsNothing);
+
+      await disposeWidgetTree(tester);
+    },
+  );
+
+  testWidgets(
+    'captureMemberStatementPngPages paginates long statements and enforces strict maxTextureHeightPx',
+    (tester) async {
+      for (var i = 0; i < 12; i++) {
+        await saveTx(
+          id: 'tx_long_$i',
+          title: 'Expense #$i',
+          amountMinor: 10000,
+          categoryId: 'cat_food',
+          occurredAtMs: nowMs + i * 1000,
+          splitMode: SplitMode.equal,
+          payments: [(personId: alice.id, amountMinor: 10000)],
+          splits: [
+            (personId: alice.id, shareMinor: 5000),
+            (personId: bob.id, shareMinor: 5000),
+          ],
+        );
+      }
+
+      final txs = await txRepo.watchSpaceTransactions(tripSpace.id).first;
+      final details =
+          await settlementRepo.watchSpaceBalanceDetails(tripSpace.id).first;
+      final statement = computeMemberStatement(
+        space: tripSpace,
+        member: alice,
+        transactions: txs,
+        balanceDetails: details,
+        peopleById: peopleById,
+        spaceMembers: members,
+        categoriesById: categoriesById,
+        selfPersonId: selfPersonId,
+      );
+
+      late BuildContext capturedContext;
+      await tester.pumpWidget(
+        wrap(
+          Scaffold(
+            body: Builder(
+              builder: (context) {
+                capturedContext = context;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      List<Uint8List>? pages;
+      Uint8List? cappedSinglePage;
+      await tester.runAsync(() async {
+        final pagesFuture = captureMemberStatementPngPages(
+          capturedContext,
+          statement: statement,
+          peopleById: peopleById,
+          maxPixelRatio: 1.0,
+          firstPageMaxExpenses: 4,
+          continuationPageMaxExpenses: 5,
+        );
+        var pagesDone = false;
+        pagesFuture.whenComplete(() => pagesDone = true);
+        while (!pagesDone) {
+          await tester.pump();
+          await Future<void>.delayed(const Duration(milliseconds: 16));
+        }
+        pages = await pagesFuture;
+
+        // Strict cap test: force maxTextureHeightPx well below logicalHeight * 0.5.
+        final capFuture = captureMemberStatementPng(
+          capturedContext,
+          statement: statement,
+          peopleById: peopleById,
+          maxPixelRatio: 2.0,
+          maxTextureHeightPx: 450,
+        );
+        var capDone = false;
+        capFuture.whenComplete(() => capDone = true);
+        while (!capDone) {
+          await tester.pump();
+          await Future<void>.delayed(const Duration(milliseconds: 16));
+        }
+        cappedSinglePage = await capFuture;
+      });
+
+      expect(pages, isNotNull);
+      // 12 items: page 1 (4) + page 2 (5) + page 3 (3) = 3 pages.
+      expect(pages, hasLength(3));
+      for (final page in pages!) {
+        expect(page.sublist(0, 8), [137, 80, 78, 71, 13, 10, 26, 10]);
+      }
+
+      expect(cappedSinglePage, isNotNull);
+      final codec = await tester.runAsync(
+        () => ui.instantiateImageCodec(cappedSinglePage!),
+      );
+      final frame = await tester.runAsync(() => codec!.getNextFrame());
+      expect(frame!.image.height, lessThanOrEqualTo(450));
+      frame.image.dispose();
+      codec?.dispose();
+
+      await tester.pump();
+      await disposeWidgetTree(tester);
+    },
+  );
+
+  testWidgets(
+    'share sheet forwards multi-page PNG filenames when renderPngPagesOverride returns multiple pages',
+    (tester) async {
+      await seedRealisticTrip();
+      final p1 = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10, 1]);
+      final p2 = Uint8List.fromList([137, 80, 78, 71, 13, 10, 26, 10, 2]);
+      List<({Uint8List bytes, String fileName})>? capturedPages;
+      String? capturedSubject;
+
+      await tester.pumpWidget(
+        wrap(
+          MemberStatementPage(
+            space: tripSpace,
+            person: alice,
+            peopleById: peopleById,
+            members: members,
+            categoriesById: categoriesById,
+            transactionRepo: txRepo,
+            settlementRepo: settlementRepo,
+            selfPersonId: selfPersonId,
+            renderPngPagesOverride: () async => [p1, p2],
+            shareImagesOverride: (pages, caption, subject) async {
+              capturedPages = pages;
+              capturedSubject = subject;
+            },
+          ),
+        ),
+      );
+
+      await pumpUntilFound(tester, find.byType(MemberSettlementHeroCard));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('statement_primary_share_button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('share_statement_png_option')));
+      await tester.pumpAndSettle();
+
+      expect(capturedPages, hasLength(2));
+      expect(
+        capturedPages!.map((p) => p.fileName).toList(),
+        [
+          'coorg_trip_alice_statement_p1_of_2.png',
+          'coorg_trip_alice_statement_p2_of_2.png',
+        ],
+      );
+      expect(capturedSubject, "Coorg trip — Alice's statement");
+
+      await disposeWidgetTree(tester);
+    },
+  );
+
+  testWidgets(
+    'MemberStatementView embeds cleanly without Scaffold and defaults to first member when initialPerson is null',
+    (tester) async {
+      await seedRealisticTrip();
+
+      await tester.pumpWidget(
+        wrap(
+          Scaffold(
+            body: MemberStatementView(
+              space: tripSpace,
+              peopleById: peopleById,
+              members: members,
+              categoriesById: categoriesById,
+              transactionRepo: txRepo,
+              settlementRepo: settlementRepo,
+              selfPersonId: selfPersonId,
+            ),
+          ),
+        ),
+      );
+
+      await pumpUntilFound(tester, find.byType(MemberSettlementHeroCard));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.text("Share Alice's statement"), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await disposeWidgetTree(tester);
+    },
+  );
 }
