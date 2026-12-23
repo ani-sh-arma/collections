@@ -401,6 +401,11 @@ void main() {
         125050,
       );
       expect(formatMinorForInput(50000, 'EUR'), '500');
+      // Grouped English-style dot-decimal amounts are also preserved in EUR.
+      expect(parseMajorAmountToMinor('1,250.50', 'EUR'), 125050);
+      expect(parseMajorAmountToMinor('1,000,000.25', 'EUR'), 100000025);
+      expect(parseMajorAmountToMinor('12,50.5', 'EUR'), isNull);
+      expect(parseMajorAmountToMinor('12.3,50', 'EUR'), isNull);
 
       // INR uses dot decimal separator and comma grouping separator.
       expect(parseMajorAmountToMinor('1,250.5', 'INR'), 125050);

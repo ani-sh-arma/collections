@@ -516,13 +516,37 @@ int? parseMajorAmountToMinor(String raw, String currencyCode) {
     return parsed;
   }
 
+  final hasComma = cleaned.contains(',');
+  final hasDot = cleaned.contains('.');
   final String normalized;
-  if (decimalSep == ',') {
-    if (cleaned.contains(',')) {
-      final withoutGroup = cleaned.replaceAll('.', '');
-      if (','.allMatches(withoutGroup).length > 1) return null;
-      normalized = withoutGroup.replaceAll(',', '.');
-    } else if (cleaned.contains('.')) {
+  if (hasComma && hasDot) {
+    final lastComma = cleaned.lastIndexOf(',');
+    final lastDot = cleaned.lastIndexOf('.');
+    if (lastComma > lastDot) {
+      // Comma is the decimal separator (e.g. '1.250,50').
+      if (','.allMatches(cleaned).length > 1) return null;
+      final intPart = cleaned.substring(0, lastComma);
+      final fracPart = cleaned.substring(lastComma + 1);
+      if (!RegExp(r'^\d{1,3}(\.\d{3})+$').hasMatch(intPart)) return null;
+      if (fracPart.contains('.')) return null;
+      normalized = '${intPart.replaceAll('.', '')}.$fracPart';
+    } else {
+      // Period is the decimal separator (e.g. '1,250.50' or '1,00,000.50').
+      if ('.'.allMatches(cleaned).length > 1) return null;
+      final intPart = cleaned.substring(0, lastDot);
+      final fracPart = cleaned.substring(lastDot + 1);
+      final validGroupedInt =
+          RegExp(r'^\d{1,3}(,\d{3})+$').hasMatch(intPart) ||
+          RegExp(r'^\d{1,2}(,\d{2})*,\d{3}$').hasMatch(intPart);
+      if (!validGroupedInt) return null;
+      if (fracPart.contains(',')) return null;
+      normalized = '${intPart.replaceAll(',', '')}.$fracPart';
+    }
+  } else if (decimalSep == ',') {
+    if (hasComma) {
+      if (','.allMatches(cleaned).length > 1) return null;
+      normalized = cleaned.replaceAll(',', '.');
+    } else if (hasDot) {
       if (RegExp(r'^\d{1,3}(\.\d{3})+$').hasMatch(cleaned)) {
         normalized = cleaned.replaceAll('.', '');
       } else if ('.'.allMatches(cleaned).length == 1) {
