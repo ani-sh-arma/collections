@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../../app/router.dart';
 import '../../core/di/service_locator.dart';
+import '../../core/repositories/person_repository.dart';
 import '../../core/repositories/preferences_repository.dart';
 import '../../design/design.dart';
+import '../common/self_display_name.dart';
+import '../onboarding/name_setup_sheet.dart';
 import '../overview/overview.dart';
 import '../people/people.dart';
 import '../quick_add/quick_add.dart';
@@ -25,6 +28,47 @@ class _AppShellState extends State<AppShell> {
   ];
 
   int _selectedIndex = 0;
+  bool _checkedNameSetup = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _maybePromptNameSetup());
+  }
+
+  Future<void> _maybePromptNameSetup() async {
+    if (!mounted || _checkedNameSetup) return;
+    _checkedNameSetup = true;
+
+    if (!sl.isRegistered<PreferencesRepository>() ||
+        !sl.isRegistered<PersonRepository>()) {
+      return;
+    }
+
+    final prefs = sl<PreferencesRepository>();
+    final personRepo = sl<PersonRepository>();
+    if (prefs.getHasCompletedNameSetup()) return;
+
+    try {
+      final self = await personRepo.getSelf();
+      if (!mounted) return;
+
+      if (!isDefaultSelfName(self.name)) {
+        await prefs.setHasCompletedNameSetup(true);
+        return;
+      }
+
+      await showNameSetupSheet(
+        context,
+        self: self,
+        personRepo: personRepo,
+        preferencesRepo: prefs,
+      );
+    } catch (_) {
+      // Ignore storage failures during startup prompt; user can edit profile
+      // anytime from Settings.
+    }
+  }
 
   void _onDestinationSelected(int index) {
     if (index == _selectedIndex) return;

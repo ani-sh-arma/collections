@@ -10,6 +10,7 @@ class SharedPreferencesRepository implements PreferencesRepository {
   static const String defaultCurrencyKey = 'pref_default_currency';
   static const String trimZeroDecimalsKey = 'pref_trim_zero_decimals';
   static const String lastUsedSpaceIdKey = 'pref_last_used_space_id';
+  static const String hasCompletedNameSetupKey = 'pref_has_completed_name_setup';
 
   static const ThemeMode _defaultThemeMode = ThemeMode.system;
   static const bool _defaultTrimZeroDecimals = true;
@@ -97,5 +98,16 @@ class SharedPreferencesRepository implements PreferencesRepository {
       return;
     }
     await _prefs.setString(lastUsedSpaceIdKey, normalized);
+  }
+
+  @override
+  bool getHasCompletedNameSetup() {
+    final raw = _prefs.get(hasCompletedNameSetupKey);
+    return raw is bool ? raw : false;
+  }
+
+  @override
+  Future<void> setHasCompletedNameSetup(bool completed) async {
+    await _prefs.setBool(hasCompletedNameSetupKey, completed);
   }
 }
