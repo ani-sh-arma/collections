@@ -7,6 +7,7 @@ import 'package:collections/core/domain/domain.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/design/design.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -86,9 +87,11 @@ class _PersonDetailView extends StatefulWidget {
 
 class _PersonDetailViewState extends State<_PersonDetailView> {
   StreamSubscription<Person?>? _personSub;
+  StreamSubscription<Person?>? _selfSub;
   StreamSubscription<List<PersonCrossSpaceBalance>>? _balancesSub;
 
   Person? _person;
+  String _selfName = 'You';
   PersonCrossSpaceBalance? _balance;
   bool _hasPerson = false;
   bool _hasBalances = false;
@@ -139,6 +142,17 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
           _hasPerson = true;
         });
       },
+    );
+
+    _selfSub = widget.personRepository.watchPerson(selfPersonId).listen(
+      (selfPerson) {
+        if (!mounted) return;
+        final resolved = resolveSelfDisplayName(selfPerson);
+        if (resolved != _selfName) {
+          setState(() => _selfName = resolved);
+        }
+      },
+      onError: (_) {},
     );
 
     _balancesSub = widget.settlementRepository
@@ -216,6 +230,7 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
 
   void _cancelSubs() {
     _personSub?.cancel();
+    _selfSub?.cancel();
     _balancesSub?.cancel();
   }
 
@@ -314,8 +329,8 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
         : totals.length > 1
             ? 'Multiple currencies'
             : primaryAmount > 0
-                ? 'Owes you'
-                : 'You owe';
+                ? owesSelfLabel(_selfName)
+                : selfOweSummaryLabel(_selfName);
     final upiId = person.upiId?.trim();
 
     return Scaffold(
@@ -472,6 +487,7 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
                                   settlementRepo: widget.settlementRepository,
                                   spaceRepo: widget.spaceRepository,
                                   prefs: widget.preferencesRepository,
+                                  selfName: _selfName,
                                 ),
                         child: const Text('Settle up'),
                       ),
@@ -485,6 +501,7 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
                           transactionRepo: widget.transactionRepository,
                           spaceRepo: widget.spaceRepository,
                           prefs: widget.preferencesRepository,
+                          selfName: _selfName,
                         ),
                         child: const Text('Quick IOU'),
                       ),
@@ -502,6 +519,7 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
                                 entry!,
                                 currency,
                                 trimZeroDecimals: trimZeroDecimals,
+                                selfName: _selfName,
                               ),
                               'Summary copied',
                             ),
@@ -545,6 +563,7 @@ class _PersonDetailViewState extends State<_PersonDetailView> {
             for (final spaceBalance in entry.breakdown) ...[
               _SpaceBalanceRow(
                 balance: spaceBalance,
+                selfName: _selfName,
                 trimZeroDecimals: trimZeroDecimals,
                 onTap: () => _openSpace(spaceBalance.spaceId),
               ),
@@ -631,11 +650,13 @@ class _BalancesErrorCard extends StatelessWidget {
 
 class _SpaceBalanceRow extends StatelessWidget {
   final PersonSpaceBalance balance;
+  final String? selfName;
   final bool trimZeroDecimals;
   final VoidCallback onTap;
 
   const _SpaceBalanceRow({
     required this.balance,
+    this.selfName,
     required this.trimZeroDecimals,
     required this.onTap,
   });
@@ -644,8 +665,9 @@ class _SpaceBalanceRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = context.palette;
     final textTheme = Theme.of(context).textTheme;
-    final directionLabel =
-        balance.netMinor >= 0 ? 'Owes you' : 'You owe';
+    final directionLabel = balance.netMinor >= 0
+        ? owesSelfLabel(selfName)
+        : selfOweSummaryLabel(selfName);
 
     return TactilePressable(
       onTap: onTap,

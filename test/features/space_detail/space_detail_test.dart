@@ -779,7 +779,7 @@ void main() {
     );
 
     testWidgets(
-      '6-module space uses scrollable chip strip without truncation and switches tabs on tap',
+      'all-module space uses scrollable chip strip without truncation and switches tabs on tap',
       (tester) async {
         tester.view.physicalSize = const Size(360, 800);
         tester.view.devicePixelRatio = 1.0;
@@ -825,6 +825,7 @@ void main() {
         final expectedLabels = [
           'Activity',
           'Balances',
+          'Statements',
           'Sheet',
           'Plan',
           'Budgets',
@@ -850,6 +851,141 @@ void main() {
         await tester.tap(find.text('Budgets'));
         await tester.pumpAndSettle();
         expect(find.byTooltip('Add budget'), findsOneWidget);
+
+        expect(tester.takeException(), isNull);
+        await disposeWidgetTree(tester);
+      },
+    );
+
+    testWidgets(
+      'Split space opens Statements tab with member switcher, hero verdict, waterfall chart, and share CTA',
+      (tester) async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final sync = SyncMetadata.initial(nowMs: now);
+
+        await personRepo.createPerson(
+          Person(
+            id: 'person_rohan_stmt',
+            name: 'Rohan',
+            avatarColorKey: 'emerald',
+            sync: sync,
+          ),
+        );
+        await personRepo.createPerson(
+          Person(
+            id: 'person_priya_stmt',
+            name: 'Priya',
+            avatarColorKey: 'amber',
+            sync: sync,
+          ),
+        );
+
+        final splitSpace = await spaceRepo.createSpace(
+          Space(
+            id: 'space_split_statements',
+            title: 'Manali trip',
+            kind: SpaceKind.split,
+            currencyCode: 'INR',
+            dateMs: now,
+            enabledModules: SpaceKind.split.defaultModules,
+            sync: sync,
+          ),
+          memberPersonIds: const [
+            selfPersonId,
+            'person_rohan_stmt',
+            'person_priya_stmt',
+          ],
+        );
+
+        await txRepo.saveTransaction(
+          transaction: LedgerTransaction(
+            id: 'tx_stmt_hotel',
+            spaceId: splitSpace.id,
+            title: 'Hotel booking',
+            type: TransactionType.expense,
+            amountMinor: 300000,
+            currencyCode: 'INR',
+            paymentMethod: PaymentMethod.upi,
+            splitMode: SplitMode.equal,
+            categoryId: 'cat_food',
+            occurredAtMs: now,
+            sync: sync,
+          ),
+          payments: [
+            TransactionPayment(
+              id: 'pay_stmt_hotel_self',
+              transactionId: 'tx_stmt_hotel',
+              personId: selfPersonId,
+              amountMinor: 300000,
+              sync: sync,
+            ),
+          ],
+          splits: [
+            TransactionSplit(
+              id: 'split_stmt_hotel_self',
+              transactionId: 'tx_stmt_hotel',
+              personId: selfPersonId,
+              shareMinor: 100000,
+              sync: sync,
+            ),
+            TransactionSplit(
+              id: 'split_stmt_hotel_rohan',
+              transactionId: 'tx_stmt_hotel',
+              personId: 'person_rohan_stmt',
+              shareMinor: 100000,
+              sync: sync,
+            ),
+            TransactionSplit(
+              id: 'split_stmt_hotel_priya',
+              transactionId: 'tx_stmt_hotel',
+              personId: 'person_priya_stmt',
+              shareMinor: 100000,
+              sync: sync,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            SpaceDetailPage(
+              spaceId: splitSpace.id,
+              spaceRepository: spaceRepo,
+              transactionRepository: txRepo,
+              settlementRepository: settlementRepo,
+              planRepository: planRepo,
+              budgetRepository: budgetRepo,
+              categoryRepository: categoryRepo,
+              personRepository: personRepo,
+              preferencesRepository: prefsRepo,
+              sheetRepository: sheetRepo,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Manali trip'));
+        await pumpUntilFound(tester, find.text('Statements'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Activity'), findsOneWidget);
+        expect(find.text('Balances'), findsOneWidget);
+        expect(find.text('Statements'), findsOneWidget);
+
+        await tester.tap(find.text('Statements'));
+        await pumpUntilFound(tester, find.byType(MemberStatementView));
+        await pumpUntilFound(tester, find.byType(MemberSettlementHeroCard));
+        await tester.pumpAndSettle();
+
+        // Contextual FAB is hidden on Statements tab because of the Share CTA.
+        expect(find.byType(FloatingActionButton), findsNothing);
+        // Member switcher, hero verdict, waterfall chart, and share CTA render.
+        expect(find.text('Rohan'), findsWidgets);
+        expect(find.text('Priya'), findsWidgets);
+        expect(find.byType(MemberSettlementHeroCard), findsOneWidget);
+        expect(find.byType(BalanceWaterfallCard), findsOneWidget);
+        expect(
+          find.byKey(const Key('statement_primary_share_button')),
+          findsOneWidget,
+        );
 
         expect(tester.takeException(), isNull);
         await disposeWidgetTree(tester);

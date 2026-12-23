@@ -292,8 +292,10 @@ class _BalancesTabState extends State<BalancesTab> {
           space: widget.space,
           person: _resolvePerson(personId),
           peopleById: widget.peopleById,
+          members: widget.members,
           categoriesById: widget.categoriesById,
           transactionRepo: widget.transactionRepo,
+          settlementRepo: widget.settlementRepo,
           selfPersonId: widget.selfPersonId,
           trimZeroDecimals: widget.trimZeroDecimals,
         ),
@@ -1281,26 +1283,6 @@ class _MemberBalanceRow extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (isSelf) ...[
-                      const SizedBox(width: AppSpacing.xs + 2),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: palette.accentSubtle,
-                          borderRadius: AppRadii.smBorder,
-                        ),
-                        child: Text(
-                          'You',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: palette.accent,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
                   ],
                 ),
                 const SizedBox(height: 2),
@@ -1400,26 +1382,6 @@ class _MemberExpenseRow extends StatelessWidget {
                           ),
                         ),
                       ),
-                      if (isSelf) ...[
-                        const SizedBox(width: AppSpacing.xs + 2),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: palette.accentSubtle,
-                            borderRadius: AppRadii.smBorder,
-                          ),
-                          child: Text(
-                            'You',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: palette.accent,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                   const SizedBox(height: 2),

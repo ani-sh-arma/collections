@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:collections/core/database/seed.dart' show selfPersonId;
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'people_state.dart';
@@ -18,6 +19,7 @@ class PeopleCubit extends Cubit<PeopleState> {
 
   List<Person> _latestPeople = const [];
   List<PersonCrossSpaceBalance> _latestBalances = const [];
+  String _latestSelfName = 'You';
   bool _hasPeople = false;
   bool _hasBalances = false;
 
@@ -43,6 +45,10 @@ class PeopleCubit extends Cubit<PeopleState> {
   void _subscribe() {
     _peopleSub = _personRepo.watchPeople().listen(
       (people) {
+        final selfPerson = people
+            .where((p) => p.isSelf || p.id == _selfId)
+            .firstOrNull;
+        _latestSelfName = resolveSelfDisplayName(selfPerson);
         _latestPeople = [
           for (final person in people)
             if (!person.isSelf && person.id != _selfId) person,
@@ -129,6 +135,7 @@ class PeopleCubit extends Cubit<PeopleState> {
     emit(
       state.copyWith(
         entries: merged,
+        selfName: _latestSelfName,
         isLoading: false,
         clearError: true,
       ),

@@ -6,10 +6,12 @@ import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/design/design.dart';
 import 'package:collections/features/common/date_labels.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'balance_summary_formatter.dart';
+import 'member_statement_page.dart';
 
 /// Displays all expense/IOU items in a [Space] that include a share for
 /// [person], along with their total expense share and total paid amount.
@@ -17,8 +19,10 @@ class PersonSpaceExpensesPage extends StatefulWidget {
   final Space space;
   final Person person;
   final Map<String, Person> peopleById;
+  final List<Person> members;
   final Map<String, Category> categoriesById;
   final TransactionRepository transactionRepo;
+  final SettlementRepository? settlementRepo;
   final String selfPersonId;
   final bool trimZeroDecimals;
 
@@ -27,8 +31,10 @@ class PersonSpaceExpensesPage extends StatefulWidget {
     required this.space,
     required this.person,
     required this.peopleById,
+    this.members = const [],
     this.categoriesById = const {},
     required this.transactionRepo,
+    this.settlementRepo,
     this.selfPersonId = seed.selfPersonId,
     this.trimZeroDecimals = true,
   });
@@ -86,10 +92,9 @@ class _PersonSpaceExpensesPageState extends State<PersonSpaceExpensesPage> {
 
   bool get _isSelf => widget.person.id == widget.selfPersonId;
 
-  String get _pageTitle =>
-      _isSelf && widget.person.name == 'You'
-          ? 'Your expenses'
-          : "${widget.person.name}'s expenses";
+  String get _pageTitle => _isSelf
+      ? selfExpensesTitle(widget.person.name)
+      : "${widget.person.name}'s expenses";
 
   String _personName(String personId) {
     final existing = widget.peopleById[personId];
@@ -109,6 +114,28 @@ class _PersonSpaceExpensesPageState extends State<PersonSpaceExpensesPage> {
       SnackBar(
         content: Text(message),
         behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  void _openStatement() {
+    final settlementRepo = widget.settlementRepo;
+    if (settlementRepo == null) return;
+    unawaited(AppHaptics.selection());
+    Navigator.of(context).push(
+      SharedAxisRoute<void>(
+        direction: SharedAxisDirection.horizontal,
+        builder: (_) => MemberStatementPage(
+          space: widget.space,
+          person: widget.person,
+          peopleById: widget.peopleById,
+          members: widget.members,
+          categoriesById: widget.categoriesById,
+          transactionRepo: widget.transactionRepo,
+          settlementRepo: settlementRepo,
+          selfPersonId: widget.selfPersonId,
+          trimZeroDecimals: widget.trimZeroDecimals,
+        ),
       ),
     );
   }
@@ -162,6 +189,13 @@ class _PersonSpaceExpensesPageState extends State<PersonSpaceExpensesPage> {
           ],
         ),
         actions: [
+          if (widget.settlementRepo != null)
+            IconButton(
+              key: const Key('person_expenses_open_statement_appbar'),
+              tooltip: 'Visual statement & share',
+              icon: const Icon(Icons.ios_share_rounded),
+              onPressed: _openStatement,
+            ),
           IconButton(
             tooltip: 'Copy summary',
             icon: const Icon(Icons.copy_rounded),
@@ -211,6 +245,21 @@ class _PersonSpaceExpensesPageState extends State<PersonSpaceExpensesPage> {
                         ),
                       ),
                     ),
+                    if (widget.settlementRepo != null)
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(
+                          AppSpacing.lg,
+                          AppSpacing.sm,
+                          AppSpacing.lg,
+                          AppSpacing.xs,
+                        ),
+                        sliver: SliverToBoxAdapter(
+                          child: _StatementBannerCta(
+                            personName: widget.person.name,
+                            onTap: _openStatement,
+                          ),
+                        ),
+                      ),
                     if (breakdown.items.isEmpty)
                       SliverFillRemaining(
                         hasScrollBody: false,
@@ -288,6 +337,93 @@ class _PersonSpaceExpensesPageState extends State<PersonSpaceExpensesPage> {
   }
 }
 
+class _StatementBannerCta extends StatelessWidget {
+  final String personName;
+  final VoidCallback onTap;
+
+  const _StatementBannerCta({
+    required this.personName,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+
+    return Material(
+      color: palette.accentSubtle,
+      shape: RoundedRectangleBorder(
+        borderRadius: AppRadii.mdBorder,
+        side: BorderSide(
+          color: palette.accent.withValues(alpha: 0.3),
+          width: 1,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        key: const Key('person_expenses_open_statement_cta'),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md + 2,
+            vertical: AppSpacing.md,
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: palette.accent,
+                  borderRadius: AppRadii.smBorder,
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  Icons.auto_graph_rounded,
+                  size: 18,
+                  color: palette.onAccent,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Full visual statement & share',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: palette.inkPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      isDefaultSelfName(personName)
+                          ? 'Charts, balance math & shareable report'
+                          : 'Charts, balance math & shareable report for $personName',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: AppSpacing.xs),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: palette.accent,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PersonExpensesSummaryCard extends StatelessWidget {
   final Person person;
   final bool isSelf;
@@ -352,26 +488,6 @@ class _PersonExpensesSummaryCard extends StatelessWidget {
                               ),
                             ),
                           ),
-                          if (isSelf) ...[
-                            const SizedBox(width: AppSpacing.xs + 2),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: palette.accentSubtle,
-                                borderRadius: AppRadii.smBorder,
-                              ),
-                              child: Text(
-                                'You',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: palette.accent,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ),
-                          ],
                         ],
                       ),
                       const SizedBox(height: 2),

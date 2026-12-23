@@ -16,6 +16,7 @@ void main() {
       expect(repo.getDefaultCurrencyCode(), 'INR');
       expect(repo.getTrimZeroDecimals(), isTrue);
       expect(repo.getLastUsedSpaceId(), isNull);
+      expect(repo.getHasCompletedNameSetup(), isFalse);
     });
 
     test('persists and reads back valid values using expected keys', () async {
@@ -27,16 +28,19 @@ void main() {
       await repo.setDefaultCurrencyCode('  usd ');
       await repo.setTrimZeroDecimals(false);
       await repo.setLastUsedSpaceId('space-123');
+      await repo.setHasCompletedNameSetup(true);
 
       expect(prefs.getString('pref_theme_mode'), 'dark');
       expect(prefs.getString('pref_default_currency'), 'USD');
       expect(prefs.getBool('pref_trim_zero_decimals'), isFalse);
       expect(prefs.getString('pref_last_used_space_id'), 'space-123');
+      expect(prefs.getBool('pref_has_completed_name_setup'), isTrue);
 
       expect(repo.getThemeMode(), ThemeMode.dark);
       expect(repo.getDefaultCurrencyCode(), 'USD');
       expect(repo.getTrimZeroDecimals(), isFalse);
       expect(repo.getLastUsedSpaceId(), 'space-123');
+      expect(repo.getHasCompletedNameSetup(), isTrue);
 
       await repo.setThemeMode(ThemeMode.light);
       expect(prefs.getString('pref_theme_mode'), 'light');
@@ -121,6 +125,7 @@ void main() {
         'pref_default_currency': true,
         'pref_trim_zero_decimals': 'yes',
         'pref_last_used_space_id': 99,
+        'pref_has_completed_name_setup': 'yes',
       });
       final prefs = await SharedPreferences.getInstance();
       final repo = SharedPreferencesRepository(prefs);
@@ -129,6 +134,7 @@ void main() {
       expect(repo.getDefaultCurrencyCode(), 'INR');
       expect(repo.getTrimZeroDecimals(), isTrue);
       expect(repo.getLastUsedSpaceId(), isNull);
+      expect(repo.getHasCompletedNameSetup(), isFalse);
     });
 
     test('normalizes stored lowercase currency codes on read', () async {
@@ -152,16 +158,19 @@ void main() {
       expect(repo.getDefaultCurrencyCode(), 'INR');
       expect(repo.getTrimZeroDecimals(), isTrue);
       expect(repo.getLastUsedSpaceId(), isNull);
+      expect(repo.getHasCompletedNameSetup(), isTrue);
 
       await repo.setThemeMode(ThemeMode.light);
       await repo.setDefaultCurrencyCode('  gbp ');
       await repo.setTrimZeroDecimals(false);
       await repo.setLastUsedSpaceId('space-1');
+      await repo.setHasCompletedNameSetup(false);
 
       expect(repo.getThemeMode(), ThemeMode.light);
       expect(repo.getDefaultCurrencyCode(), 'GBP');
       expect(repo.getTrimZeroDecimals(), isFalse);
       expect(repo.getLastUsedSpaceId(), 'space-1');
+      expect(repo.getHasCompletedNameSetup(), isFalse);
 
       await repo.setLastUsedSpaceId(null);
       expect(repo.getLastUsedSpaceId(), isNull);
@@ -196,18 +205,23 @@ void main() {
       ]);
     });
 
-    test('accepts custom initial values', () {
+    test('accepts custom initial values', () async {
       final repo = InMemoryPreferencesRepository(
         themeMode: ThemeMode.dark,
         defaultCurrencyCode: 'usd',
         trimZeroDecimals: false,
         lastUsedSpaceId: 'space-init',
+        hasCompletedNameSetup: false,
       );
 
       expect(repo.getThemeMode(), ThemeMode.dark);
       expect(repo.getDefaultCurrencyCode(), 'USD');
       expect(repo.getTrimZeroDecimals(), isFalse);
       expect(repo.getLastUsedSpaceId(), 'space-init');
+      expect(repo.getHasCompletedNameSetup(), isFalse);
+
+      await repo.setHasCompletedNameSetup(true);
+      expect(repo.getHasCompletedNameSetup(), isTrue);
     });
   });
 

@@ -8,9 +8,13 @@ import 'package:collections/design/design.dart';
 import 'package:collections/features/common/confirm_delete_dialog.dart';
 import 'package:collections/features/common/date_labels.dart';
 import 'package:collections/features/common/enum_labels.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:collections/features/common/transaction_tile.dart';
 import 'package:collections/features/quick_add/quick_add.dart';
 import 'package:flutter/material.dart';
+
+import 'activity_filter.dart';
+import 'activity_filter_sheet.dart';
 
 /// Displays the searchable, day-grouped ledger activity for a [Space].
 class ActivityTab extends StatefulWidget {
@@ -48,6 +52,7 @@ class _ActivityTabState extends State<ActivityTab> {
   bool _loading = true;
   Object? _error;
   String _query = '';
+  ActivityFilter _filter = const ActivityFilter();
 
   @override
   void initState() {
@@ -64,6 +69,7 @@ class _ActivityTabState extends State<ActivityTab> {
       if (oldWidget.space.id != widget.space.id) {
         _searchController.clear();
         _query = '';
+        _filter = const ActivityFilter();
       }
       _dismissedIds.clear();
       _loading = true;
@@ -113,31 +119,39 @@ class _ActivityTabState extends State<ActivityTab> {
         );
   }
 
-  List<TransactionWithDetails> _visibleTransactions() {
+  bool _matchesSearch(TransactionWithDetails details, String needle) {
+    final tx = details.transaction;
+    if (tx.title.toLowerCase().contains(needle)) return true;
+    if (tx.note?.toLowerCase().contains(needle) ?? false) return true;
+    if (tx.paymentMethod.label.toLowerCase().contains(needle)) return true;
+
+    final category = widget.categoriesById[tx.categoryId];
+    if (category != null && category.name.toLowerCase().contains(needle)) {
+      return true;
+    }
+
+    for (final payment in details.payments) {
+      final name = widget.personNames[payment.personId];
+      if (name != null && name.toLowerCase().contains(needle)) return true;
+    }
+    for (final split in details.splits) {
+      final name = widget.personNames[split.personId];
+      if (name != null && name.toLowerCase().contains(needle)) return true;
+    }
+    return false;
+  }
+
+  List<TransactionWithDetails> _visibleTransactions({DateTime? now}) {
     final needle = _query.trim().toLowerCase();
+    final refNow = now ?? DateTime.now();
     return _transactions.where((details) {
       final tx = details.transaction;
       if (_dismissedIds.contains(tx.id)) return false;
+      if (_filter.isNotEmpty && !_filter.matches(details, now: refNow)) {
+        return false;
+      }
       if (needle.isEmpty) return true;
-
-      if (tx.title.toLowerCase().contains(needle)) return true;
-      if (tx.note?.toLowerCase().contains(needle) ?? false) return true;
-      if (tx.paymentMethod.label.toLowerCase().contains(needle)) return true;
-
-      final category = widget.categoriesById[tx.categoryId];
-      if (category != null && category.name.toLowerCase().contains(needle)) {
-        return true;
-      }
-
-      for (final payment in details.payments) {
-        final name = widget.personNames[payment.personId];
-        if (name != null && name.toLowerCase().contains(needle)) return true;
-      }
-      for (final split in details.splits) {
-        final name = widget.personNames[split.personId];
-        if (name != null && name.toLowerCase().contains(needle)) return true;
-      }
-      return false;
+      return _matchesSearch(details, needle);
     }).toList(growable: false);
   }
 
@@ -229,6 +243,188 @@ class _ActivityTabState extends State<ActivityTab> {
     }
   }
 
+  Future<void> _openFilterSheet(List<TransactionWithDetails> active) async {
+    FocusScope.of(context).unfocus();
+    final needle = _query.trim().toLowerCase();
+    final next = await showActivityFilterSheet(
+      context,
+      initialFilter: _filter,
+      transactions: active,
+      space: widget.space,
+      categoriesById: widget.categoriesById,
+      personNames: widget.personNames,
+      trimZeroDecimals: widget.trimZeroDecimals,
+      searchMatcher: needle.isEmpty
+          ? null
+          : (details) => _matchesSearch(details, needle),
+    );
+    if (!mounted || next == null) return;
+    setState(() => _filter = next);
+  }
+
+  void _clearAllFiltersAndSearch() {
+    AppHaptics.selection();
+    _searchController.clear();
+    setState(() {
+      _query = '';
+      _filter = const ActivityFilter();
+    });
+  }
+
+  void _clearFiltersOnly() {
+    AppHaptics.selection();
+    setState(() => _filter = const ActivityFilter());
+  }
+
+  String _personLabel(String personId) {
+    final name = widget.personNames[personId]?.trim();
+    return (name != null && name.isNotEmpty) ? name : 'Member';
+  }
+
+  List<_ActiveFilterChipData> _buildActiveFilterChips(
+    List<TransactionWithDetails> active,
+  ) {
+    final chips = <_ActiveFilterChipData>[];
+    void openSheet() => _openFilterSheet(active);
+
+    for (final type in _filter.types) {
+      chips.add(
+        _ActiveFilterChipData(
+          label: type.filterLabel,
+          onTap: openSheet,
+          onRemove: () {
+            AppHaptics.selection();
+            final next = Set<TransactionType>.of(_filter.types)..remove(type);
+            setState(() => _filter = _filter.copyWith(types: next));
+          },
+        ),
+      );
+    }
+
+    for (final categoryId in _filter.categoryIds) {
+      final label = categoryId == uncategorizedFilterKey
+          ? 'Uncategorized'
+          : (widget.categoriesById[categoryId]?.name ?? 'Category');
+      chips.add(
+        _ActiveFilterChipData(
+          label: label,
+          onTap: openSheet,
+          onRemove: () {
+            AppHaptics.selection();
+            final next = Set<String>.of(_filter.categoryIds)
+              ..remove(categoryId);
+            setState(() => _filter = _filter.copyWith(categoryIds: next));
+          },
+        ),
+      );
+    }
+
+    for (final personId in _filter.paidByPersonIds) {
+      chips.add(
+        _ActiveFilterChipData(
+          label: 'Paid: ${_personLabel(personId)}',
+          onTap: openSheet,
+          onRemove: () {
+            AppHaptics.selection();
+            final next = Set<String>.of(_filter.paidByPersonIds)
+              ..remove(personId);
+            setState(() => _filter = _filter.copyWith(paidByPersonIds: next));
+          },
+        ),
+      );
+    }
+
+    for (final personId in _filter.participantPersonIds) {
+      chips.add(
+        _ActiveFilterChipData(
+          label: 'With: ${_personLabel(personId)}',
+          onTap: openSheet,
+          onRemove: () {
+            AppHaptics.selection();
+            final next = Set<String>.of(_filter.participantPersonIds)
+              ..remove(personId);
+            setState(
+              () => _filter = _filter.copyWith(participantPersonIds: next),
+            );
+          },
+        ),
+      );
+    }
+
+    for (final method in _filter.paymentMethods) {
+      chips.add(
+        _ActiveFilterChipData(
+          label: method.label,
+          onTap: openSheet,
+          onRemove: () {
+            AppHaptics.selection();
+            final next = Set<PaymentMethod>.of(_filter.paymentMethods)
+              ..remove(method);
+            setState(() => _filter = _filter.copyWith(paymentMethods: next));
+          },
+        ),
+      );
+    }
+
+    for (final mode in _filter.splitModes) {
+      chips.add(
+        _ActiveFilterChipData(
+          label: mode.label,
+          onTap: openSheet,
+          onRemove: () {
+            AppHaptics.selection();
+            final next = Set<SplitMode>.of(_filter.splitModes)..remove(mode);
+            setState(() => _filter = _filter.copyWith(splitModes: next));
+          },
+        ),
+      );
+    }
+
+    if (_filter.hasDateFilter) {
+      final dateLabel = _filter.datePreset == ActivityDatePreset.custom
+          ? formatCustomDateRange(
+              _filter.customStartDate,
+              _filter.customEndDate,
+            )
+          : _filter.datePreset.label;
+      chips.add(
+        _ActiveFilterChipData(
+          label: dateLabel,
+          onTap: openSheet,
+          onRemove: () {
+            AppHaptics.selection();
+            setState(() => _filter = _filter.copyWith(clearDateRange: true));
+          },
+        ),
+      );
+    }
+
+    if (_filter.hasAmountFilter) {
+      chips.add(
+        _ActiveFilterChipData(
+          label: formatAmountFilterLabel(
+            minAmountMinor: _filter.minAmountMinor,
+            maxAmountMinor: _filter.maxAmountMinor,
+            currencyCode: widget.space.currencyCode,
+            trimZeroDecimals: widget.trimZeroDecimals,
+          ),
+          onTap: openSheet,
+          onRemove: () {
+            AppHaptics.selection();
+            setState(
+              () => _filter = _filter.copyWith(
+                clearMinAmount: true,
+                clearMaxAmount: true,
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    return chips;
+  }
+
   Future<void> _openAddExpense() async {
     if (_isReadOnly) {
       _showSnackBar(
@@ -277,7 +473,12 @@ class _ActivityTabState extends State<ActivityTab> {
         .where((details) => !_dismissedIds.contains(details.transaction.id))
         .toList(growable: false);
     final visible = _visibleTransactions();
-    final showSearch = active.isNotEmpty || _query.isNotEmpty;
+    final hasSearch = _query.trim().isNotEmpty;
+    final hasFilter = _filter.isNotEmpty;
+    final isFiltered = hasSearch || hasFilter;
+    final showSearch = active.isNotEmpty || _query.isNotEmpty || hasFilter;
+    final activeChips =
+        hasFilter ? _buildActiveFilterChips(active) : const <_ActiveFilterChipData>[];
 
     var spentMinor = 0;
     var incomeMinor = 0;
@@ -340,7 +541,10 @@ class _ActivityTabState extends State<ActivityTab> {
               poolCollectedMinor: poolCollectedMinor,
               poolSpentMinor: poolSpentMinor,
               entryCount: visible.length,
+              totalEntryCount: active.length,
+              isFiltered: isFiltered,
               trimZeroDecimals: widget.trimZeroDecimals,
+              selfName: widget.personNames[widget.selfPersonId],
             ),
           ),
         ),
@@ -353,23 +557,81 @@ class _ActivityTabState extends State<ActivityTab> {
               AppSpacing.sm,
             ),
             sliver: SliverToBoxAdapter(
-              child: TextField(
-                controller: _searchController,
-                textInputAction: TextInputAction.search,
-                decoration: InputDecoration(
-                  hintText: 'Search activity',
-                  prefixIcon: const Icon(Icons.search_rounded, size: 20),
-                  suffixIcon: _query.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: 'Clear search',
-                          icon: const Icon(Icons.close_rounded, size: 18),
-                          onPressed: () {
-                            _searchController.clear();
-                            FocusScope.of(context).unfocus();
-                          },
-                        ),
-                ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchController,
+                      textInputAction: TextInputAction.search,
+                      decoration: InputDecoration(
+                        hintText: 'Search activity',
+                        prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                        suffixIcon: _query.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: 'Clear search',
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  FocusScope.of(context).unfocus();
+                                },
+                              ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  _FilterButton(
+                    key: const Key('activity_filter_button'),
+                    activeCount: _filter.activeCriteriaCount,
+                    onTap: () => _openFilterSheet(active),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        if (activeChips.isNotEmpty)
+          SliverToBoxAdapter(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                0,
+                AppSpacing.lg,
+                AppSpacing.sm,
+              ),
+              child: Row(
+                children: [
+                  for (final chip in activeChips) ...[
+                    InputChip(
+                      label: Text(chip.label),
+                      selected: true,
+                      showCheckmark: false,
+                      deleteIcon: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: palette.accent,
+                      ),
+                      deleteButtonTooltipMessage: 'Remove ${chip.label}',
+                      onPressed: chip.onTap,
+                      onDeleted: chip.onRemove,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                  ],
+                  ActionChip(
+                    key: const Key('activity_filter_clear_all_chip'),
+                    label: const Text('Clear all'),
+                    onPressed: _clearFiltersOnly,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                    side: BorderSide(color: palette.hairline),
+                    backgroundColor: palette.surface,
+                    labelStyle: theme.textTheme.labelMedium?.copyWith(
+                      color: palette.inkSecondary,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -390,11 +652,23 @@ class _ActivityTabState extends State<ActivityTab> {
           SliverFillRemaining(
             hasScrollBody: false,
             child: EmptyStateView(
-              icon: Icons.search_off_rounded,
+              icon: hasFilter ? Icons.filter_list_off_rounded : Icons.search_off_rounded,
               title: 'No matching entries',
-              message: 'Try a different search term.',
-              actionLabel: 'Clear search',
-              onAction: () => _searchController.clear(),
+              message: hasFilter && hasSearch
+                  ? 'Try adjusting your search or filters.'
+                  : hasFilter
+                      ? 'No entries match the active filters.'
+                      : 'Try a different search term.',
+              actionLabel: hasFilter && hasSearch
+                  ? 'Clear all'
+                  : hasFilter
+                      ? 'Clear filters'
+                      : 'Clear search',
+              onAction: hasFilter && hasSearch
+                  ? _clearAllFiltersAndSearch
+                  : hasFilter
+                      ? _clearFiltersOnly
+                      : () => _searchController.clear(),
             ),
           )
         else
@@ -486,7 +760,10 @@ class _ActivitySummaryCard extends StatelessWidget {
   final int poolCollectedMinor;
   final int poolSpentMinor;
   final int entryCount;
+  final int? totalEntryCount;
+  final bool isFiltered;
   final bool trimZeroDecimals;
+  final String? selfName;
 
   const _ActivitySummaryCard({
     required this.space,
@@ -497,7 +774,10 @@ class _ActivitySummaryCard extends StatelessWidget {
     required this.poolCollectedMinor,
     required this.poolSpentMinor,
     required this.entryCount,
+    this.totalEntryCount,
+    this.isFiltered = false,
     required this.trimZeroDecimals,
+    this.selfName,
   });
 
   @override
@@ -519,6 +799,45 @@ class _ActivitySummaryCard extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (isFiltered && totalEntryCount != null) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.lg,
+                AppSpacing.sm,
+                AppSpacing.lg,
+                AppSpacing.sm,
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.sm,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.accentSubtle,
+                      borderRadius: AppRadii.pillBorder,
+                    ),
+                    child: Text(
+                      'Filtered',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: palette.accent,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Text(
+                    'Showing $entryCount of $totalEntryCount',
+                    style: theme.textTheme.labelSmall?.tabular.copyWith(
+                      color: palette.inkSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Divider(height: 1, thickness: 1, color: palette.hairline),
+          ],
           if (isSplit) ...[
             Padding(
               padding: const EdgeInsets.symmetric(
@@ -544,7 +863,7 @@ class _ActivitySummaryCard extends StatelessWidget {
                         vertical: AppSpacing.md,
                       ),
                       child: _SummaryMetricCell(
-                        label: 'Your share',
+                        label: selfShareLabel(selfName),
                         money: Money(yourShareMinor, space.currencyCode),
                         color: palette.inkPrimary,
                         style: AppTypography.amountBody(palette),
@@ -564,7 +883,7 @@ class _ActivitySummaryCard extends StatelessWidget {
                         vertical: AppSpacing.md,
                       ),
                       child: _SummaryMetricCell(
-                        label: 'You paid',
+                        label: selfPaidLabel(selfName),
                         money: Money(youPaidMinor, space.currencyCode),
                         color: palette.inflow,
                         style: AppTypography.amountBody(palette),
@@ -728,6 +1047,109 @@ class _SummaryMetricCell extends StatelessWidget {
       ],
     );
   }
+}
+
+class _FilterButton extends StatelessWidget {
+  final int activeCount;
+  final VoidCallback onTap;
+
+  const _FilterButton({
+    super.key,
+    required this.activeCount,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final hasActive = activeCount > 0;
+    final tooltip = hasActive
+        ? 'Filters ($activeCount active)'
+        : 'Filter activity';
+
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: TactilePressable(
+          onTap: onTap,
+          haptic: true,
+          child: SizedBox(
+            width: 48,
+            height: 48,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: hasActive
+                          ? palette.accentSubtle
+                          : palette.surfaceRaised,
+                      borderRadius: AppRadii.mdBorder,
+                      border: Border.all(
+                        color: hasActive
+                            ? palette.accent.withValues(alpha: 0.5)
+                            : palette.hairline,
+                        width: 1,
+                      ),
+                    ),
+                    child: Icon(
+                      Icons.tune_rounded,
+                      size: 20,
+                      color: hasActive ? palette.accent : palette.inkSecondary,
+                    ),
+                  ),
+                ),
+                if (hasActive)
+                  Positioned(
+                    top: -4,
+                    right: -4,
+                    child: Container(
+                      constraints: const BoxConstraints(
+                        minWidth: 18,
+                        minHeight: 18,
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      decoration: BoxDecoration(
+                        color: palette.accent,
+                        borderRadius: AppRadii.pillBorder,
+                        border: Border.all(
+                          color: palette.canvas,
+                          width: 1.5,
+                        ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        '$activeCount',
+                        style: const TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          height: 1.0,
+                        ).tabular.copyWith(color: palette.onAccent),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActiveFilterChipData {
+  final String label;
+  final VoidCallback onTap;
+  final VoidCallback onRemove;
+
+  const _ActiveFilterChipData({
+    required this.label,
+    required this.onTap,
+    required this.onRemove,
+  });
 }
 
 class _DayGroup {

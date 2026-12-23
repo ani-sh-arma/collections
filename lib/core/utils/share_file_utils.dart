@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:collections/core/domain/exceptions.dart';
@@ -322,6 +323,121 @@ Future<void> shareTextFile({
     }
     rethrow;
   }
+}
+
+/// Writes binary [bytes] to a temporary file and invokes the platform share
+/// sheet via `share_plus`.
+///
+/// Stale share directories older than 1 hour are cleaned up at the start of
+/// each call rather than immediately after `share()` returns, avoiding race
+/// conditions with iOS share extensions and Android receiving apps.
+Future<void> shareBinaryFile({
+  required Uint8List bytes,
+  required String fileName,
+  String? mimeType,
+  String? text,
+  String? subject,
+  Rect? sharePositionOrigin,
+}) {
+  return shareBinaryFiles(
+    files: [(bytes: bytes, fileName: fileName, mimeType: mimeType)],
+    text: text,
+    subject: subject,
+    sharePositionOrigin: sharePositionOrigin,
+  );
+}
+
+/// Writes multiple binary [files] into a single temporary share directory and
+/// invokes the platform share sheet via `share_plus`.
+///
+/// Stale share directories older than 1 hour are cleaned up at the start of
+/// each call rather than immediately after `share()` returns, avoiding race
+/// conditions with iOS share extensions and Android receiving apps.
+Future<void> shareBinaryFiles({
+  required List<({Uint8List bytes, String fileName, String? mimeType})> files,
+  String? text,
+  String? subject,
+  Rect? sharePositionOrigin,
+}) async {
+  if (files.isEmpty) {
+    throw ArgumentError.value(files, 'files', 'Must not be empty');
+  }
+  final tempRoot = await getTemporaryDirectory();
+  await _cleanupStaleShareDirs(tempRoot);
+
+  final shareDir = await tempRoot.createTemp('collections_share_');
+  final normalizedText =
+      (text != null && text.trim().isNotEmpty) ? text : null;
+  final normalizedSubject =
+      (subject != null && subject.trim().isNotEmpty) ? subject : null;
+
+  var shareInvoked = false;
+  try {
+    final usedNames = <String>{};
+    final xFiles = <XFile>[];
+    for (final entry in files) {
+      var safeName = _sanitizeFileName(
+        entry.fileName,
+        fallback: generateBackupFileName(extension: 'bin'),
+      );
+      if (!usedNames.add(safeName)) {
+        final base = p.basenameWithoutExtension(safeName);
+        final ext = p.extension(safeName);
+        var counter = 1;
+        String candidate;
+        do {
+          candidate = '${base}_$counter$ext';
+          counter++;
+        } while (!usedNames.add(candidate));
+        safeName = candidate;
+      }
+      final file = File(p.join(shareDir.path, safeName));
+      await file.writeAsBytes(entry.bytes, flush: true);
+      final normalizedMimeType =
+          (entry.mimeType != null && entry.mimeType!.trim().isNotEmpty)
+              ? entry.mimeType!.trim()
+              : null;
+      xFiles.add(XFile(file.path, mimeType: normalizedMimeType));
+    }
+
+    shareInvoked = true;
+    await SharePlus.instance.share(
+      ShareParams(
+        files: xFiles,
+        text: normalizedText,
+        subject: normalizedSubject,
+        sharePositionOrigin: sharePositionOrigin,
+      ),
+    );
+  } catch (_) {
+    if (!shareInvoked) {
+      try {
+        if (await shareDir.exists()) {
+          await shareDir.delete(recursive: true);
+        }
+      } catch (_) {
+        // Best-effort cleanup if writing failed before sharing.
+      }
+    }
+    rethrow;
+  }
+}
+
+/// Invokes the platform share sheet with plain [text] via `share_plus`.
+Future<void> sharePlainText({
+  required String text,
+  String? subject,
+  Rect? sharePositionOrigin,
+}) async {
+  final normalizedSubject =
+      (subject != null && subject.trim().isNotEmpty) ? subject : null;
+  await SharePlus.instance.share(
+    ShareParams(
+      text: text,
+      subject: normalizedSubject,
+      sharePositionOrigin: sharePositionOrigin,
+    ),
+  );
 }
 
 Future<void> _cleanupStaleShareDirs(Directory tempRoot) async {

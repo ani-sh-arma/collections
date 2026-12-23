@@ -1,3 +1,4 @@
+import 'package:collections/core/di/service_locator.dart';
 import 'package:collections/core/domain/domain.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
@@ -94,6 +95,9 @@ class _SelfProfileSheetState extends State<SelfProfileSheet> {
         avatarColorKey: _colorKey,
       );
       final saved = await widget.personRepo.updatePerson(updated);
+      if (sl.isRegistered<PreferencesRepository>()) {
+        await sl<PreferencesRepository>().setHasCompletedNameSetup(true);
+      }
       AppHaptics.medium();
       if (!mounted) return;
       Navigator.of(context).pop(saved);

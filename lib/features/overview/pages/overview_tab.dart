@@ -1,10 +1,11 @@
 import 'package:collections/app/router.dart';
 import 'package:collections/core/database/seed.dart'
-    show defaultPersonalSpaceId;
+    show defaultPersonalSpaceId, selfPersonId;
 import 'package:collections/core/di/service_locator.dart';
 import 'package:collections/core/domain/money.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/design/design.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:collections/features/common/space_summary_tile.dart';
 import 'package:collections/features/common/transaction_tile.dart';
 import 'package:collections/features/quick_add/quick_add.dart';
@@ -131,6 +132,7 @@ class _OverviewTabBody extends StatelessWidget {
                 youOweByCurrencyMinor: state.youOweByCurrencyMinor,
                 personalCurrencyCode: state.personalCurrencyCode,
                 currencyCode: state.primaryCurrencyCode,
+                selfName: state.personNames[selfPersonId],
                 trimZeroDecimals: trimZeroDecimals,
                 onOpenPersonalSpace: () =>
                     _openSpace(context, defaultPersonalSpaceId),
@@ -289,6 +291,7 @@ class _NetPositionStrip extends StatelessWidget {
   final Map<String, int> youOweByCurrencyMinor;
   final String personalCurrencyCode;
   final String currencyCode;
+  final String? selfName;
   final bool trimZeroDecimals;
   final VoidCallback onOpenPersonalSpace;
   final VoidCallback? onOpenPeople;
@@ -301,6 +304,7 @@ class _NetPositionStrip extends StatelessWidget {
     required this.youOweByCurrencyMinor,
     required this.personalCurrencyCode,
     required this.currencyCode,
+    this.selfName,
     required this.trimZeroDecimals,
     required this.onOpenPersonalSpace,
     this.onOpenPeople,
@@ -384,7 +388,7 @@ class _NetPositionStrip extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        "You're owed",
+                        selfOwedSummaryLabel(selfName),
                         style: textTheme.bodySmall?.copyWith(
                           color: palette.inkSecondary,
                         ),
@@ -426,7 +430,7 @@ class _NetPositionStrip extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        'You owe',
+                        selfOweSummaryLabel(selfName),
                         style: textTheme.bodySmall?.copyWith(
                           color: palette.inkSecondary,
                         ),

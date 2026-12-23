@@ -4,6 +4,7 @@ import 'package:collections/core/domain/domain.dart';
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/repositories.dart';
 import 'package:collections/design/design.dart';
+import 'package:collections/features/common/self_display_name.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -305,6 +306,7 @@ class _PeopleTabBody extends StatelessWidget {
               settlementRepo: settlementRepository,
               spaceRepo: spaceRepository,
               prefs: preferencesRepository,
+              selfName: state.selfName,
             ),
           ),
           const Divider(height: 1, indent: 68),
@@ -471,7 +473,7 @@ class _PeopleSummaryStrip extends StatelessWidget {
             runSpacing: AppSpacing.xs,
             children: [
               Text(
-                "You're owed $owedDisplay",
+                '${selfOwedSummaryLabel(state.selfName)} $owedDisplay',
                 style: AppTypography.amountSmall(palette).copyWith(
                   color: hasAnyOwed
                       ? palette.inflow
@@ -479,7 +481,7 @@ class _PeopleSummaryStrip extends StatelessWidget {
                 ),
               ),
               Text(
-                'You owe $oweDisplay',
+                '${selfOweSummaryLabel(state.selfName)} $oweDisplay',
                 style: AppTypography.amountSmall(palette).copyWith(
                   color: hasAnyOwe
                       ? palette.outflow

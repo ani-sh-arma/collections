@@ -4,6 +4,7 @@ import 'package:collections/core/database/drift_sync_outbox_writer.dart';
 import 'package:collections/core/database/seed.dart' show selfPersonId;
 import 'package:collections/core/models/v2_models.dart';
 import 'package:collections/core/repositories/drift/drift_person_repository.dart';
+import 'package:collections/core/repositories/drift/drift_settlement_repository.dart';
 import 'package:collections/core/repositories/drift/drift_space_repository.dart';
 import 'package:collections/core/repositories/drift/drift_transaction_repository.dart';
 import 'package:collections/core/sync/sync_types.dart';
@@ -22,6 +23,7 @@ void main() {
   late DriftSpaceRepository spaceRepo;
   late DriftPersonRepository personRepo;
   late DriftTransactionRepository txRepo;
+  late DriftSettlementRepository settlementRepo;
 
   late Space tripSpace;
   late Person alice;
@@ -38,6 +40,7 @@ void main() {
     spaceRepo = DriftSpaceRepository(db, outbox, deviceId);
     personRepo = DriftPersonRepository(db, outbox, deviceId);
     txRepo = DriftTransactionRepository(db, outbox, deviceId);
+    settlementRepo = DriftSettlementRepository(db, outbox, deviceId);
 
     final self = await personRepo.getSelf();
     final sync = SyncMetadata.initial(nowMs: nowMs);
@@ -469,5 +472,60 @@ void main() {
 
       await disposeWidgetTree(tester);
     });
+
+    testWidgets(
+      'shows statement entry points when settlementRepo is provided and opens MemberStatementPage',
+      (tester) async {
+        await saveTx(
+          id: 'tx_stmt',
+          title: 'Breakfast cafe',
+          type: TransactionType.expense,
+          amountMinor: 60000,
+          payments: [(personId: bob.id, amountMinor: 60000)],
+          splits: [
+            (personId: alice.id, shareMinor: 30000),
+            (personId: bob.id, shareMinor: 30000),
+          ],
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            PersonSpaceExpensesPage(
+              space: tripSpace,
+              person: alice,
+              peopleById: peopleById,
+              members: [alice, bob, charlie],
+              transactionRepo: txRepo,
+              settlementRepo: settlementRepo,
+              selfPersonId: selfPersonId,
+            ),
+          ),
+        );
+
+        await pumpUntilFound(tester, find.text('Breakfast cafe'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('person_expenses_open_statement_appbar')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('person_expenses_open_statement_cta')),
+          findsOneWidget,
+        );
+
+        await tester
+            .tap(find.byKey(const Key('person_expenses_open_statement_cta')));
+        await pumpUntilFound(tester, find.byType(MemberStatementPage));
+        await pumpUntilFound(tester, find.byType(MemberSettlementHeroCard));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MemberStatementPage), findsOneWidget);
+        expect(find.text("Alice's statement"), findsOneWidget);
+        expect(find.byType(MemberSettlementHeroCard), findsOneWidget);
+
+        await disposeWidgetTree(tester);
+      },
+    );
   });
 }

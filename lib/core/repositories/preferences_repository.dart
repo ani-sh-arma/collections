@@ -57,6 +57,9 @@ abstract interface class PreferencesRepository {
 
   String? getLastUsedSpaceId();
   Future<void> setLastUsedSpaceId(String? spaceId);
+
+  bool getHasCompletedNameSetup();
+  Future<void> setHasCompletedNameSetup(bool completed);
 }
 
 /// In-memory [PreferencesRepository] for fast unit and widget tests.
@@ -65,6 +68,7 @@ class InMemoryPreferencesRepository implements PreferencesRepository {
   String _defaultCurrencyCode;
   bool _trimZeroDecimals;
   String? _lastUsedSpaceId;
+  bool _hasCompletedNameSetup;
   late final ValueNotifier<UserPreferences> _preferencesNotifier;
 
   InMemoryPreferencesRepository({
@@ -72,11 +76,13 @@ class InMemoryPreferencesRepository implements PreferencesRepository {
     String defaultCurrencyCode = UserPreferences.defaultCurrency,
     bool trimZeroDecimals = true,
     String? lastUsedSpaceId,
+    bool hasCompletedNameSetup = true,
   }) : _themeMode = themeMode,
        _defaultCurrencyCode =
            normalizePreferenceCurrencyCode(defaultCurrencyCode),
        _trimZeroDecimals = trimZeroDecimals,
-       _lastUsedSpaceId = normalizePreferenceSpaceId(lastUsedSpaceId) {
+       _lastUsedSpaceId = normalizePreferenceSpaceId(lastUsedSpaceId),
+       _hasCompletedNameSetup = hasCompletedNameSetup {
     _preferencesNotifier = ValueNotifier<UserPreferences>(
       UserPreferences(
         defaultCurrencyCode: _defaultCurrencyCode,
@@ -126,5 +132,13 @@ class InMemoryPreferencesRepository implements PreferencesRepository {
   @override
   Future<void> setLastUsedSpaceId(String? spaceId) async {
     _lastUsedSpaceId = normalizePreferenceSpaceId(spaceId);
+  }
+
+  @override
+  bool getHasCompletedNameSetup() => _hasCompletedNameSetup;
+
+  @override
+  Future<void> setHasCompletedNameSetup(bool completed) async {
+    _hasCompletedNameSetup = completed;
   }
 }
